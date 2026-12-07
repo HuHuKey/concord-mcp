@@ -37,6 +37,7 @@ export async function runCloudWho(
         {
           agentId: agent.agentKey,
           kind: agent.kind,
+          alias: null,
           owner: null,
           model: null,
           pid: null,

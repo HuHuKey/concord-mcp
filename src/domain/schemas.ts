@@ -61,14 +61,14 @@ function claimMetadataField(description: string) {
 }
 
 const evidenceInputShape = {
-  what_changed: z.string().min(1).describe('Concise summary of what changed'),
-  changed_files: z.array(z.string()).optional().describe('Files that changed'),
-  tests_run: z.array(z.string()).optional().describe('Test commands run'),
-  known_risks: z.array(z.string()).optional().describe('Known risks introduced'),
-  assumptions: z.array(z.string()).optional().describe('Assumptions made'),
-  decisions: z.array(z.string()).optional().describe('Notable decisions and why'),
-  guardrails_checked: z.array(z.string()).optional().describe('Guardrails checked'),
-  next_steps: z.array(z.string()).optional().describe('Remaining work or follow-ups'),
+  what_changed: z.string().min(1).describe('简明中文变更与交接摘要'),
+  changed_files: z.array(z.string()).optional().describe('修改的文件列表'),
+  tests_run: z.array(z.string()).optional().describe('已执行的测试命令'),
+  known_risks: z.array(z.string()).optional().describe('已知风险（中文）'),
+  assumptions: z.array(z.string()).optional().describe('前提假设（中文）'),
+  decisions: z.array(z.string()).optional().describe('关键决策及原因（中文）'),
+  guardrails_checked: z.array(z.string()).optional().describe('已核对的约束条件（中文）'),
+  next_steps: z.array(z.string()).optional().describe('剩余工作或交接后续步骤（中文）'),
 } as const;
 
 const provenanceField = z
@@ -101,12 +101,15 @@ export type ReportedOutcome = z.infer<typeof reportedOutcomeSchema>;
 
 export const startWorkInputShape = {
   task_id: taskIdField,
-  title: claimMetadataField('Short human-readable title').min(1),
-  kind: claimMetadataField('Agent type or provider, e.g. claude-code or codex').min(1),
+  title: claimMetadataField('简短可读的中文任务标题').min(1),
+  kind: claimMetadataField('智能体类型或平台，例如 codex、deepseek、antigravity、codebuddy、qoder').min(1),
   agent_id: agentIdField,
-  owner: claimMetadataField('Human accountable for this agent and task').optional(),
-  model: claimMetadataField('Model the agent is running').optional(),
-  summary: claimMetadataField('One-line description of the current work').optional(),
+  alias: claimMetadataField(
+    '按当前委派职责设置的简短中文别名（如“回测评审”“前端开发”）；不改变底层调度 agent_id',
+  ).optional(),
+  owner: claimMetadataField('该智能体与任务的人类负责人').optional(),
+  model: claimMetadataField('当前使用的模型名称').optional(),
+  summary: claimMetadataField('当前工作的一句话中文摘要').optional(),
   branch: claimMetadataField('Git branch, if known').optional(),
   worktree: claimMetadataField('Git worktree path, if used').optional(),
   cwd: claimMetadataField('Agent working directory').optional(),
@@ -283,3 +286,28 @@ export const finishWorkInputShape = {
   workspace_id: workspaceIdField,
 } as const;
 export type FinishWorkInput = z.infer<z.ZodObject<typeof finishWorkInputShape>>;
+
+export const setAliasInputShape = {
+  alias: z
+    .string()
+    .max(64)
+    .nullable()
+    .describe(
+      '根据当前委派任务或职责设置的简短中文别名（如“回测评审”“前端开发”）。传 null 或空字符串清除别名；不会改变你的规范 agent_id。',
+    ),
+  summary: claimMetadataField('可选：一句话中文职责说明').optional(),
+  agent_id: agentIdField,
+  workspace_id: workspaceIdField,
+} as const;
+export type SetAliasInput = z.infer<z.ZodObject<typeof setAliasInputShape>>;
+
+export const leaveConcordInputShape = {
+  reason: claimMetadataField('可选：退出原因（中文）').optional(),
+  force: z
+    .boolean()
+    .optional()
+    .describe('默认 false；若仍有未交接/未关闭的进行中任务，需显式传 true 才强制退出'),
+  agent_id: agentIdField,
+  workspace_id: workspaceIdField,
+} as const;
+export type LeaveConcordInput = z.infer<z.ZodObject<typeof leaveConcordInputShape>>;

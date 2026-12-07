@@ -12,7 +12,7 @@ import { configureCliWorkspace, parseCliWorkspaceOptions } from './workspace-opt
 const program = new Command();
 let workspaceRoot = resolveRepoRoot(process.cwd(), process.env);
 let activeCommand: { name: string; startedAt: number } | undefined;
-const backgroundCommands = new Set(['drain', 'watch', 'hook']);
+const backgroundCommands = new Set(['drain', 'watch', 'hook', 'wake']);
 /** Top-level commands a linked repository answers from Concord Cloud: not local, so not recorded. */
 const CLOUD_SERVED = new Set(['status', 'who', 'tasks', 'export']);
 const telemetry = createTelemetryClient({
@@ -102,6 +102,8 @@ const COMMANDS: ReadonlyMap<string, () => Promise<RegisterCommand>> = new Map<
       };
     },
   ],
+  ['wake', async () => (await import('./commands/wake.js')).registerWakeCommand],
+  ['cleanup', async () => (await import('./commands/cleanup.js')).registerCleanupCommand],
   ['handoff', async () => (await import('./commands/handoff.js')).registerHandoffCommand],
   [
     'work',

@@ -118,7 +118,7 @@ export function drainInbox(
   registerPullEndpoint(repos, agentId, provider, Date.now(), capability);
   const claimed = repos.agentMessages.claimPendingForRecipient(agentId, provider, options);
   repos.agents.heartbeat(agentId);
-  return claimed.map(toDeliverable);
+  return claimed.map((msg) => toDeliverable(msg, repos.agents.get(msg.senderAgentId)?.alias));
 }
 
 /** What a session should be shown before it blocks on its user. */
@@ -176,7 +176,9 @@ export function drainBeforeUserWait(
     const grantedAt = repos.agentEndpoints.takeUserWaitAllowance(agentId, session);
     if (grantedAt !== undefined && deniedRecently(grantedAt, now)) return NOTHING_TO_SHOW;
     // Listed before claiming, so a message claimed below is not also counted as held.
-    const held = repos.agentMessages.listUnreadForSession(agentId, session).map(toDeliverable);
+    const held = repos.agentMessages
+      .listUnreadForSession(agentId, session)
+      .map((msg) => toDeliverable(msg, repos.agents.get(msg.senderAgentId)?.alias));
     const claimed = drainInbox(repos, agentId, provider, capabilityFor(provider), {
       session,
       via: 'hook',

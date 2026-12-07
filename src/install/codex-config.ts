@@ -117,12 +117,12 @@ const HOOKS_END = '# <<< concord hooks <<<';
 
 /** Concord's Codex hooks: one per event, each with the exact command it runs. */
 const CONCORD_HOOKS = [
-  { event: 'SessionStart', command: 'concord inbox register --from-hook --provider codex' },
+  { event: 'UserPromptSubmit', command: 'concord wake hook-prompt-submit --provider codex' },
   {
     event: 'PostToolUse',
-    command: 'concord inbox drain --from-hook --provider codex --format post-tool-use',
+    command: 'concord wake hook-drain --provider codex --format post-tool-use',
   },
-  { event: 'Stop', command: 'concord inbox drain --from-hook --provider codex --format stop' },
+  { event: 'Stop', command: 'concord wake hook-drain --provider codex --format stop' },
 ] as const;
 
 /**
@@ -131,8 +131,8 @@ const CONCORD_HOOKS = [
  */
 const CONCORD_HOOKS_BLOCK = [
   HOOKS_BEGIN,
-  '# Delivers Concord messages from other agents into this session. Remove this',
-  '# block (markers included) to opt out.',
+  '# Delivers Concord messages from other agents into this session (opt-in on UserPromptSubmit,',
+  '# with background idle wake via `concord wake watch --provider codex`). Remove this block to opt out.',
   CONCORD_HOOKS.map(
     ({ event, command }) =>
       `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = "${command}"`,

@@ -6,8 +6,13 @@ dist/
 release/
 *.tsbuildinfo
 
-# Test coverage
+# Test coverage & Vitest cache
 coverage/
+.vitest/
+
+# Python adapter bytecode
+__pycache__/
+*.py[cod]
 
 # Cross-harness e2e sandboxes (pnpm e2e)
 .e2e/

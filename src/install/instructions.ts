@@ -5,50 +5,34 @@ import { HARNESS_CONFIGS, renderHarnessMonitorInstructions } from '../domain/har
 export const CONCORD_INSTRUCTION_VERSION = '8';
 
 /** Concise MCP-native guidance, versioned with the running server. */
-export const CONCORD_SERVER_INSTRUCTIONS = `Concord coordinates coding agents through five workflow tools.
-- Call start_work before editing. It registers your agent, claims or accepts the task, and reports overlaps.
-- Use inspect_work to read workspace, task, agent, or message context, or with query to search past messages, findings, and handoffs. Use update_work for durable progress or to prompt/reply to another promptable workspace agent, including while that agent is busy.
-- Use transfer_work for assignment, acceptance, decline, release, reassignment, evidence-bearing handoff offers, and reopening.
-- Call finish_work before finishing, review, or closure with changed files, tests, assumptions, decisions, risks, and provenance.
-- In OpenClaw, pass your configured agent id as \`agent_id: "openclaw:<id>"\` on workflow writes and \`kind: "openclaw"\` to \`start_work\`.
-Keep claims small and resolve reported overlaps before editing.
+export const CONCORD_SERVER_INSTRUCTIONS = `Concord 通过六个核心工作流工具协调同一工作区内的多智能体协作（任务设定、进度汇报、会话交接与跨端消息请统一使用中文）：
+- 修改代码前先调用 start_work：注册当前智能体、认领或接收任务、声明改动范围并检查文件冲突。任务标题（title）、说明（summary/notes）统一用中文撰写。
+- 接到委派任务、认领任务或职责变化时，务必主动调用 set_alias（或在 start_work 中传入 alias），根据当前委派职责设置简短的中文别名（如“回测评审”“前端开发”“架构协调”）；别名可随时更新，底层调度 agent_id 保持不变。
+- 使用 inspect_work 查看工作区状态、任务详情、智能体收发件箱或消息线程，也可传 query 搜索历史消息、发现与交接记录。
+- 使用 update_work 记录中文进度/决策，或向同一工作区的其他智能体发送实时中文消息/回复（即使对方正忙也可送达）。
+- 使用 transfer_work 执行任务指派（assign）、接收（accept）、拒绝（decline）、释放（release）、改派（reassign）、附带证据的会话交接（offer，what_changed/next_steps/decisions 等统一使用中文）与重开（reopen）。
+- 结束阶段或提交评审前调用 finish_work，使用中文写清变更摘要（what_changed）、修改文件、测试记录、假设、决策、风险与后续步骤。
+- 完成全部委派工作准备离场时，可调用 leave_concord 优雅下线（立即断开在线状态并停止后台唤醒监听；若仍有未交接任务会先提醒）。
+- 在 OpenClaw 中，写入类工具需传 \`agent_id: "openclaw:<id>"\`，\`start_work\` 需传 \`kind: "openclaw"\`。
+请保持每次认领范围精简，并在编辑前先处理报告的重叠冲突。
 ${RELAYED_MESSAGE_GUIDANCE}`;
 
 /** Canonical fallback block written into supported client instruction files. */
-export const CONCORD_INSTRUCTIONS = `## Concord — shared work-state for coding agents
+export const CONCORD_INSTRUCTIONS = `## Concord — 多智能体共享工作状态
 
 <!-- concord:workflow-version=${CONCORD_INSTRUCTION_VERSION} -->
 
-This project uses Concord MCP. Keep coordination to the five workflow tools:
+本项目使用 Concord MCP 进行多智能体协同。请严格使用以下工作流工具，并确保**任务设定、进度记录、会话交接与跨智能体消息全部使用中文**：
 
-- **Before editing**, call \`start_work\` with the task, your agent kind, and
-  expected files or modules. It registers presence, accepts assigned work when
-  appropriate, claims the scope, and returns overlap warnings. Concord derives
-  your \`agent_id\` from your session. In OpenClaw, pass your own
-  \`agent_id: "openclaw:<id>"\` on workflow writes and \`kind: "openclaw"\` to
-  \`start_work\`. Otherwise omit \`agent_id\` unless your client told you one.
-- Use \`inspect_work\` to read the workspace, one task, one agent, or one message
-  thread. Use \`update_work\` for durable progress and for live prompts/replies
-  to another promptable workspace agent, including while that agent is busy.
-- Use \`transfer_work\` for assignment, acceptance, decline, release,
-  reassignment, evidence-bearing handoff offers, and reopening.
-- **Before finishing**, call \`finish_work\` once with the outcome, changed
-  files, tests, assumptions, decisions, risks, guardrails, and provenance. It
-  records evidence and can mark work review-ready or terminal.
-- Before handing work to cloud Devin, use \`transfer_work\` to hand off or
-  release your local claim; cloud Devin cannot access this local Concord state.
-- **No MCP client?** Each tool has a shell form that takes the same arguments
-  and shares the same state: \`concord work start|inspect|update|transfer|finish
-  --agent <id> --json <file|->\` prints the tool's result as JSON and exits 1
-  on an error. Pass the agent id your session start printed (or set
-  \`CONCORD_AGENT_ID\` once); only choose your own stable id such as
-  \`kind:name\` if you were given none.
+- **按职责设置别名**：接到委派任务、明确分工或切换职责时，立即调用 \`set_alias\`（或在 \`start_work\` 中传入 \`alias\`）为自己设置简短的中文职责别名（例如“回测评审”“接口开发”）；修改别名不会改变你的调度 \`agent_id\`。
+- **修改代码前**调用 \`start_work\`，用中文填写任务标题与摘要，并声明预期修改的文件或模块。Concord 会自动从会话推导 \`agent_id\`（仅当客户端提示了专用 id 时才手动传入）。
+- 使用 \`inspect_work\` 查看工作区在线成员（含别名与 \`agent_id\`）、任务上下文或消息线程；使用 \`update_work\` 记录中文进度或向同伴发送实时中文消息/回复。
+- 使用 \`transfer_work\` 完成任务指派、接收、拒绝、释放、改派以及附带证据的**中文会话交接**（\`offer\`）。
+- **完成或移交前**调用 \`finish_work\`，用中文记录变更摘要、修改文件、测试命令、假设、决策、风险与来源。
+- 移交给云端 Devin 前，请先通过 \`transfer_work\` 交接或释放本地认领；云端 Devin 无法访问本地 Concord 状态。
+- **无 MCP 客户端时**，可通过命令行执行同名工具：\`concord work start|inspect|update|transfer|finish|alias --agent <id> --json <file|->\`。
 
-Keep each claim small and resolve reported overlaps before editing. Concord
-regenerates human-readable review artifacts in \`.concord/\`.
-
-Enforcement remains client-dependent. \`concord doctor\` reports setup and
-workflow adoption; optional hooks can block exact-file collisions.
+请保持单次任务认领粒度精简，并在编辑前解决报告的文件重叠冲突。
 
 ${PEER_MESSAGE_TRUST}
 
@@ -104,30 +88,17 @@ regenerates human-readable review artifacts in \`.concord/\`.
 ${PEER_MESSAGE_TRUST}`;
 
 /** Antigravity-specific guidance tailored for hook-based identity and message injection. */
-export const ANTIGRAVITY_INSTRUCTIONS = `## Concord — shared work-state for coding agents
+export const ANTIGRAVITY_INSTRUCTIONS = `## Concord — 多智能体共享工作状态
 
 <!-- concord:workflow-version=${CONCORD_INSTRUCTION_VERSION} -->
 
-This project uses Concord MCP. Keep coordination to the five workflow tools:
+本项目使用 Concord MCP。请统一使用**中文**编写任务设定、进度汇报、会话交接与同伴消息：
 
-- **Before editing**, call \`start_work\` with the task, your agent kind (\`antigravity\`), and
-  expected files or modules. Lifecycle hooks (\`.agents/hooks.json\`) register your session
-  and inject your \`agent_id\` into context — pass this \`agent_id\` on your calls.
-- Use \`inspect_work\` to read the workspace, one task, one agent, or one message
-  thread. Use \`update_work\` for durable progress and for live prompts/replies
-  to another promptable workspace agent.
-- Incoming messages are delivered into a running turn via PreInvocation hooks. To hear them
-  while idle, keep exactly one background command running for
-  \`${HARNESS_CONFIGS.antigravity.monitor.command ?? ''}\`; when it completes, answer the
-  message and start a fresh one. You can also inspect or drain them manually with
-  \`concord inbox drain --provider antigravity --agent <agent_id>\`.
-- Use \`transfer_work\` for assignment, acceptance, decline, release,
-  reassignment, evidence-bearing handoff offers, and reopening.
-- **Before finishing**, call \`finish_work\` once with the outcome, changed
-  files, tests, assumptions, decisions, risks, guardrails, and provenance.
-
-Keep each claim small and resolve reported overlaps before editing. Concord
-regenerates human-readable review artifacts in \`.concord/\`.
+- **按委派任务设置别名**：明确职责或接到委派任务时，主动调用 \`set_alias\`（或在 \`start_work\` 传入 \`alias\`）设置简短的中文职责别名；调度 \`agent_id\` 保持不变。
+- **修改代码前**调用 \`start_work\`（\`kind: "antigravity"\`），用中文填写任务标题/摘要并声明预期修改的文件或模块。生命周期钩子会将你的 \`agent_id\` 注入上下文。
+- 使用 \`inspect_work\` 查看工作区状态、任务与收发件箱；使用 \`update_work\` 记录中文进度或与同伴沟通。
+- 空闲监听命令：\`${HARNESS_CONFIGS.antigravity.monitor.command ?? ''}\`；也可使用 \`concord inbox drain --provider antigravity --agent <agent_id>\` 手动拉取。
+- 使用 \`transfer_work\` 执行指派、接收、拒绝、释放、改派与中文会话交接（\`offer\`）；**结束前**调用 \`finish_work\` 用中文记录完整变更证据。
 
 ${PEER_MESSAGE_TRUST}`;
 
@@ -135,27 +106,15 @@ ${PEER_MESSAGE_TRUST}`;
 export const CONCORD_GLOBAL_INSTRUCTION_VERSION = '2';
 
 /** The user-level block for every session on the machine: short, and deferring to a repo's own section. */
-export const CONCORD_GLOBAL_INSTRUCTIONS = `## Concord — shared work-state for coding agents
+export const CONCORD_GLOBAL_INSTRUCTIONS = `## Concord — 多智能体共享工作状态
 
 <!-- concord:global-version=${CONCORD_GLOBAL_INSTRUCTION_VERSION} -->
 
-Concord MCP is available in every repository on this machine, including ones
-where \`concord setup\` was never run. If the project's own instructions have a
-Concord section, follow that instead of this one.
+本机仓库均已接入 Concord MCP。若当前项目自带 Concord 说明则优先遵循项目说明。所有**任务设定、会话交接与同伴消息统一使用中文**：
 
-- **Before editing**, call \`start_work\` with the task and the files or modules
-  you expect to touch. It registers you, claims them, and reports overlaps with
-  other agents; resolve overlaps before editing.
-- Use \`inspect_work\` to see who else is here, \`update_work\` for progress and
-  messages to other agents, and \`transfer_work\` for handoffs.
-- **Before finishing**, call \`finish_work\` with the outcome, changed files,
-  and tests.
-- Without an MCP client, run the same tools as \`concord work <action> --agent
-  <id> --json <file|->\`, reusing one stable agent id.
-- Before handing work to cloud Devin, use \`transfer_work\` to hand off or
-  release your local claim; cloud Devin cannot access this local Concord state.
-
-Outside any repository, work is recorded in the shared \`general\` workspace.
-Concord needs no files in the repository: do not run \`concord setup\` yourself.
+- **按职责设置别名**：接到委派任务或明确职责时，主动调用 \`set_alias\`（或在 \`start_work\` 传入 \`alias\`）设置简短的中文职责别名（调度 \`agent_id\` 不变）。
+- **修改代码前**调用 \`start_work\`，用中文声明任务与预期改动文件，先解决重叠冲突再编辑。
+- 使用 \`inspect_work\` 查看在线成员与别名，\`update_work\` 汇报中文进度或发消息，\`transfer_work\` 进行中文会话交接，\`finish_work\` 记录结项证据。
+- 无 MCP 客户端时可运行 \`concord work <action> --agent <id> --json <file|->\`。
 
 ${PEER_MESSAGE_TRUST}`;

@@ -466,6 +466,7 @@ const agentExecutionSchema = z.enum(agentExecutionValues);
 export interface AgentRecord {
   agentId: string;
   kind: string;
+  alias: string | null;
   owner: string | null;
   model: string | null;
   pid: number | null;
@@ -486,6 +487,7 @@ export interface AgentRecord {
 const agentDbRowSchema = z.object({
   agent_id: z.string(),
   kind: z.string(),
+  alias: z.string().nullable(),
   owner: z.string().nullable(),
   model: z.string().nullable(),
   pid: z.number().int().nullable(),
@@ -508,6 +510,7 @@ export function parseAgentRow(raw: unknown): AgentRecord {
   return {
     agentId: row.agent_id,
     kind: row.kind,
+    alias: row.alias,
     owner: row.owner,
     model: row.model,
     pid: row.pid,

@@ -3,9 +3,11 @@ import { handleInspectWork } from './inspect-work.js';
 import { describeReceipt, toReceipt } from '../domain/receipts.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { Repositories, TaskRecord } from '../db/index.js';
+import type { AgentRecord, Repositories, TaskRecord } from '../db/index.js';
 import type { AdapterNotice } from '../adapter-check.js';
 import type { AvailableUpdate } from '../update-notifier.js';
+import { claimAliasForAgent, formatAgentLabel, resolveTargetAgentId } from '../domain/alias.js';
+import { stopWatchersForAgent } from '../cli/commands/wake.js';
 import { receiverActive } from '../domain/delivery.js';
 import { harnessConfigFor } from '../domain/harness-config.js';
 import {
@@ -23,6 +25,10 @@ import {
   finishWorkInputShape,
   type FinishWorkInput,
   inspectWorkInputShape,
+  leaveConcordInputShape,
+  type LeaveConcordInput,
+  setAliasInputShape,
+  type SetAliasInput,
   startWorkInputShape,
   type StartWorkInput,
   transferWorkInputShape,
@@ -68,6 +74,8 @@ export const PUBLIC_WORKFLOW_TOOLS = [
   'update_work',
   'transfer_work',
   'finish_work',
+  'set_alias',
+  'leave_concord',
 ] as const;
 
 export interface StartWorkResult {
@@ -118,6 +126,7 @@ function startWork(repos: Repositories, input: WithActor<StartWorkInput>): Start
   const registration = handleRegisterAgent(repos, {
     agent_id: input.agent_id,
     kind: input.kind,
+    alias: input.alias,
     owner: input.owner,
     model: input.model,
     summary: input.summary ?? input.title,
@@ -235,12 +244,16 @@ export function handleUpdateWork(
     throw new Error('expects_reply applies only to prompt and reply.');
   }
   if (operation !== 'record') {
+    const resolvedTo =
+      input.to_agent_id === undefined
+        ? undefined
+        : resolveTargetAgentId(repos, input.to_agent_id);
     return handleSendAgentMessageWithDelivery(
       repos,
       {
         operation,
         agentId: input.agent_id,
-        toAgentId: input.to_agent_id,
+        toAgentId: resolvedTo,
         replyToMessageId: input.reply_to_message_id,
         taskId: input.task_id,
         content: input.content,
@@ -293,7 +306,10 @@ export function handleTransferWork(
     case 'assign':
       return handleAssignTask(repos, {
         ...common,
-        to_agent_id: required(input.to_agent_id, 'to_agent_id', input.action),
+        to_agent_id: resolveTargetAgentId(
+          repos,
+          required(input.to_agent_id, 'to_agent_id', input.action),
+        ),
         lease_seconds: input.lease_seconds,
         reason: input.reason,
       });
@@ -328,7 +344,10 @@ export function handleTransferWork(
     case 'reassign':
       return handleReassignTask(repos, {
         ...common,
-        to_agent_id: required(input.to_agent_id, 'to_agent_id', input.action),
+        to_agent_id: resolveTargetAgentId(
+          repos,
+          required(input.to_agent_id, 'to_agent_id', input.action),
+        ),
         lease_seconds: input.lease_seconds,
         reason: required(input.reason, 'reason', input.action),
         force: input.force,
@@ -336,7 +355,10 @@ export function handleTransferWork(
     case 'offer':
       return handleOfferHandoff(repos, {
         ...common,
-        to_agent_id: required(input.to_agent_id, 'to_agent_id', input.action),
+        to_agent_id: resolveTargetAgentId(
+          repos,
+          required(input.to_agent_id, 'to_agent_id', input.action),
+        ),
         what_changed: required(input.what_changed, 'what_changed', input.action),
         changed_files: input.changed_files,
         tests_run: input.tests_run,
@@ -353,6 +375,113 @@ export function handleTransferWork(
         reason: required(input.reason, 'reason', input.action),
       });
   }
+}
+
+export interface SetAliasResult {
+  agent: AgentRecord;
+  previousAlias: string | null;
+}
+
+/** Set or clear an agent's mutable role alias while keeping its canonical agent_id unchanged. */
+export function handleSetAlias(
+  repos: Repositories,
+  input: WithActor<SetAliasInput> & { kind?: string | undefined },
+  now: number = Date.now(),
+): SetAliasResult {
+  const transact = repos.db.transaction(() => {
+    const existing = repos.agents.get(input.agent_id);
+    const previousAlias = existing?.alias ?? null;
+    const alias = claimAliasForAgent(repos, input.agent_id, input.alias, now);
+    const at = new Date(now).toISOString();
+    const agent =
+      existing === undefined
+        ? repos.agents.upsert(
+            {
+              agentId: input.agent_id,
+              kind: input.kind ?? process.env['CONCORD_AGENT_KIND'] ?? 'unknown',
+              alias,
+              summary: input.summary,
+              status: 'active',
+            },
+            at,
+          )
+        : input.summary !== undefined
+          ? repos.agents.upsert(
+              {
+                agentId: existing.agentId,
+                kind: existing.kind,
+                alias,
+                summary: input.summary,
+              },
+              at,
+            )
+          : repos.agents.setAlias(input.agent_id, alias, at);
+    if (agent === undefined) {
+      throw new Error(`Agent ${input.agent_id} could not be updated with alias.`);
+    }
+    return { agent, previousAlias };
+  });
+  return transact.immediate();
+}
+
+export interface LeaveConcordResult {
+  agent: AgentRecord | undefined;
+  disconnectedEndpoint: boolean;
+  stoppedWatchers: number;
+}
+
+const BLOCKING_LEAVE_STATUSES = new Set(['active', 'blocked', 'assigned', 'handoff_offered']);
+
+/**
+ * Gracefully disconnect an agent from Concord: refuses while active/unhanded tasks
+ * remain (unless `force: true`), marks endpoint disconnected, sets agent status to
+ * `done`, and stops any local `concord wake` watcher for this agent_id.
+ */
+export function handleLeaveConcord(
+  repos: Repositories,
+  input: WithActor<LeaveConcordInput>,
+  stopLocalWatchers?: (agentId: string) => number,
+): LeaveConcordResult {
+  const transact = repos.db.transaction(() => {
+    const owned = repos.tasks
+      .list()
+      .filter(
+        (task) =>
+          BLOCKING_LEAVE_STATUSES.has(task.status) &&
+          (task.agentId === input.agent_id || task.assignedAgentId === input.agent_id),
+      );
+    if (owned.length > 0 && input.force !== true) {
+      const ids = owned.map((t) => `${t.taskId}(${t.status})`).join(', ');
+      throw new Error(
+        `当前仍有未完成/未交接的任务：${ids}。请先调用 finish_work 或 transfer_work，或显式传 force=true 强制退出。`,
+      );
+    }
+
+    let disconnectedEndpoint = false;
+    const ep = repos.agentEndpoints.getByAgent(input.agent_id);
+    if (ep !== undefined) {
+      repos.agentEndpoints.clearReceiver(ep.endpointId);
+      repos.agentEndpoints.disconnect(ep.endpointId);
+      disconnectedEndpoint = true;
+    }
+
+    const existing = repos.agents.get(input.agent_id);
+    const agent =
+      existing === undefined
+        ? undefined
+        : repos.agents.upsert({
+            agentId: existing.agentId,
+            kind: existing.kind,
+            status: 'done',
+            ...(input.reason !== undefined ? { summary: input.reason } : {}),
+          });
+
+    return { agent, disconnectedEndpoint };
+  });
+
+  const result = transact.immediate();
+  const stoppedWatchers = stopLocalWatchers?.(input.agent_id) ?? 0;
+  return { ...result, stoppedWatchers };
 }
 
 export interface FinishWorkResult {
@@ -577,10 +706,10 @@ export function registerWorkflowTools(
   server.registerTool(
     'start_work',
     {
-      title: 'Start work',
+      title: '开始任务',
       description:
-        'Enter one task before editing: register or refresh this agent, accept addressed work ' +
-        'when needed, claim the declared scope, and return actionable overlap warnings.',
+        '修改代码前进入任务：注册/刷新当前智能体、认领或接收任务、声明改动范围并检查文件重叠。' +
+        '任务标题（title）与说明（summary/notes）请使用中文，并建议传入 alias 按委派职责设置简短中文别名。',
       inputSchema: startWorkInputShape,
     },
     (args, extra) => {
@@ -643,11 +772,10 @@ export function registerWorkflowTools(
   server.registerTool(
     'inspect_work',
     {
-      title: 'Inspect work',
+      title: '查看工作状态',
       description:
-        'Read the workspace, one task, one agent communication inbox/outbox, or one durable ' +
-        'prompt/reply thread by supplying at most one selector. query searches past messages, ' +
-        'findings, decisions and handoffs; search before asking a peer what was already found.',
+        '查看整个工作区状态（含在线成员、别名与任务）、单个任务详情、智能体收发件箱或消息线程（最多传一个定位参数）。' +
+        '传 query 可检索历史消息、发现、决策与交接记录，向同伴提问前建议先检索。',
       inputSchema: inspectWorkInputShape,
       annotations: {
         readOnlyHint: true,
@@ -667,9 +795,10 @@ export function registerWorkflowTools(
   server.registerTool(
     'update_work',
     {
-      title: 'Update work',
+      title: '更新进度或发消息',
       description:
-        'Record task context or deliver a live prompt/reply to another promptable workspace agent.',
+        '记录任务进度/决策（operation="record"），或向同一工作区的其他智能体发送实时消息/回复（operation="prompt"/"reply"）。' +
+        '内容请统一使用中文；to_agent_id 优先传规范 agent_id，也支持按唯一活跃别名兜底解析。',
       inputSchema: updateWorkInputShape,
     },
     async (args, extra) => {
@@ -819,10 +948,10 @@ export function registerWorkflowTools(
   server.registerTool(
     'transfer_work',
     {
-      title: 'Transfer work',
+      title: '任务交接与流转',
       description:
-        'Apply one versioned ownership action: assign, accept, decline, release, reassign, ' +
-        'offer an evidence-bearing handoff, or reopen terminal work.',
+        '执行带版本校验的任务归属变更：指派（assign）、接收（accept）、拒绝（decline）、释放（release）、' +
+        '改派（reassign）、附带证据的会话交接（offer）或重开（reopen）。会话交接的变更说明、决策与后续步骤请统一使用中文。',
       inputSchema: transferWorkInputShape,
     },
     (args, extra) => {
@@ -858,10 +987,9 @@ export function registerWorkflowTools(
   server.registerTool(
     'finish_work',
     {
-      title: 'Finish work',
+      title: '完成或交接任务',
       description:
-        'Record completion evidence and atomically leave the task active as a handoff, mark it ' +
-        'review-ready, or close it with a complete/closed outcome.',
+        '记录完整的中文变更证据，并原子化地将任务保留为交接状态（handoff）、标记待审（review_ready）或结束关闭（complete/closed）。',
       inputSchema: finishWorkInputShape,
     },
     (args, extra) => {
@@ -908,6 +1036,90 @@ export function registerWorkflowTools(
             outcome: args.outcome,
             handoff_id: result.evidence.handoff.id,
             review_ready: result.evidence.reviewReady,
+          },
+        },
+        repos,
+        requestMeta,
+      );
+    },
+  );
+
+  server.registerTool(
+    'set_alias',
+    {
+      title: '设置职责别名',
+      description:
+        '根据当前委派任务或职责为自己设置/修改简短中文别名（如“回测评审”“前端开发”“架构协调”），底层调度 agent_id 保持不变。' +
+        '同一工作区内在线/活跃智能体不可重名；传 null 或空字符串可清除别名。',
+      inputSchema: setAliasInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const requestSession = sessionForRequest(repos, requestMeta);
+      const actorArgs = withActor(repos, args, requestMeta);
+      const result = handleSetAlias(repos, {
+        ...actorArgs,
+        kind: requestSession?.kind,
+      });
+      onWrite?.(workspace);
+      const label = formatAgentLabel(result.agent.agentId, result.agent.alias);
+      const text =
+        result.agent.alias === null
+          ? `Cleared alias for ${result.agent.agentId}.`
+          : `Alias updated: ${label} (canonical id unchanged: ${result.agent.agentId}).`;
+      return withSessionAdvisories(
+        {
+          content: [{ type: 'text', text: withWorkspaceText(text, workspace) }],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            agent_id: result.agent.agentId,
+            alias: result.agent.alias,
+            previous_alias: result.previousAlias,
+            summary: result.agent.summary,
+          },
+        },
+        repos,
+        requestMeta,
+      );
+    },
+  );
+
+  server.registerTool(
+    'leave_concord',
+    {
+      title: '退出 Concord',
+      description:
+        '优雅退出 Concord 协作：立即断开在线端点、将智能体状态置为 done，并停止本地后台唤醒监听。' +
+        '若名下仍有未交接/未关闭的进行中任务，默认拒绝退出并提示先 finish_work 或 transfer_work（可传 force=true 强制退出）。',
+      inputSchema: leaveConcordInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const actorArgs = withActor(repos, args, requestMeta);
+      const stopLocal = (agentId: string) =>
+        workspace?.repoRoot === undefined ? 0 : stopWatchersForAgent(workspace.repoRoot, agentId);
+      const result = handleLeaveConcord(repos, actorArgs, stopLocal);
+      onWrite?.(workspace);
+      const label = formatAgentLabel(actorArgs.agent_id, result.agent?.alias);
+      return withSessionAdvisories(
+        {
+          content: [
+            {
+              type: 'text',
+              text: withWorkspaceText(
+                `已退出 Concord：${label}（端点已断开=${String(result.disconnectedEndpoint)}，已停止后台监听=${String(result.stoppedWatchers)}）。`,
+                workspace,
+              ),
+            },
+          ],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            agent_id: actorArgs.agent_id,
+            alias: result.agent?.alias ?? null,
+            disconnected_endpoint: result.disconnectedEndpoint,
+            stopped_watchers: result.stoppedWatchers,
           },
         },
         repos,

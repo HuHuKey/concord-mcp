@@ -313,8 +313,24 @@ export function resolveActorId(
   supplied: string | undefined,
   kind?: string,
 ): string {
-  if (session !== undefined) return session.agentId;
   const given = supplied?.trim();
+  if (session !== undefined) {
+    if (
+      session.origin === 'session' &&
+      given !== undefined &&
+      given !== '' &&
+      given !== session.agentId
+    ) {
+      const suppliedKind = kindOf(given);
+      if (suppliedKind !== 'unknown' && suppliedKind !== session.kind) {
+        throw new Error(
+          `身份冲突：当前 Concord MCP 进程从环境变量推导的会话身份为 ${session.agentId}（平台 ${session.kind}），` +
+            `但调用方显式传入了 ${given}（平台 ${suppliedKind}）。请检查 MCP 是否误经共享代理或继承了其他客户端的环境变量。`,
+        );
+      }
+    }
+    return session.agentId;
+  }
   if (given !== undefined && given !== '') return given;
   if (kind === 'openclaw') {
     throw new Error('Pass agent_id: "openclaw:<your agent id>" on OpenClaw workflow calls.');

@@ -16,6 +16,7 @@ type Require<T, Keys extends keyof T> = Omit<T, Keys> & {
 export type RegisterAgentInput = Pick<StartWorkInput, 'kind'> & {
   agent_id: string;
   /** Optional fields patch: omitted keeps the stored value, `null` clears it. */
+  alias?: string | null | undefined;
   owner?: string | null | undefined;
   model?: string | null | undefined;
   summary?: string | null | undefined;

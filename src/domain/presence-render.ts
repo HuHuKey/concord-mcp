@@ -1,3 +1,4 @@
+import { formatAgentLabel } from './alias.js';
 import type { PresenceEntry } from './presence.js';
 
 function formatAge(seconds: number): string {
@@ -20,8 +21,9 @@ function presenceSignals(entry: PresenceEntry): string {
 export function renderRosterLines(roster: readonly PresenceEntry[]): string[] {
   if (roster.length === 0) return ['  none'];
   return roster.map((entry) => {
+    const label = formatAgentLabel(entry.agentId, entry.alias);
     const state = `${entry.liveness}/${entry.status}`;
     const doing = entry.summary ?? '-';
-    return `  ${entry.agentId.padEnd(18)} ${state.padEnd(20)} ${doing}  (${presenceSignals(entry)})`;
+    return `  ${label.padEnd(18)} ${state.padEnd(20)} ${doing}  (${presenceSignals(entry)})`;
   });
 }

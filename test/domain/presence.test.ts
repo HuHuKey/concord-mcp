@@ -20,6 +20,7 @@ function agent(partial: Partial<AgentRecord> & { agentId: string }): AgentRecord
   return {
     agentId: partial.agentId,
     kind: partial.kind ?? 'claude-code',
+    alias: partial.alias ?? null,
     owner: partial.owner ?? null,
     model: partial.model ?? null,
     pid: partial.pid ?? null,
