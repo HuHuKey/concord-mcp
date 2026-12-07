@@ -362,4 +362,20 @@ export const migrations: readonly string[] = [
   CREATE INDEX idx_agent_messages_channel ON agent_messages(project, channel_id, created_at, message_id);
   CREATE INDEX idx_events_channel ON events(project, channel_id, created_at);
   `,
+  // 024 — many-to-many agent channel memberships so one agent can collaborate
+  // across multiple channels simultaneously while keeping agents.channel_id as
+  // its current primary channel.
+  `
+  CREATE TABLE agent_channels (
+    agent_id   TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    joined_at  TEXT NOT NULL,
+    PRIMARY KEY (agent_id, channel_id)
+  );
+
+  CREATE INDEX idx_agent_channels_channel ON agent_channels(channel_id, agent_id);
+
+  INSERT OR IGNORE INTO agent_channels (agent_id, channel_id, joined_at)
+  SELECT agent_id, COALESCE(NULLIF(TRIM(channel_id), ''), 'general'), first_seen FROM agents;
+  `,
 ];

@@ -31,6 +31,10 @@ export interface AgentRepository {
   setAlias(agentId: string, alias: string | null, at?: string): AgentRecord | undefined;
   clearAlias(agentId: string): AgentRecord | undefined;
   setChannel(agentId: string, channelId: string, at?: string): AgentRecord | undefined;
+  addChannel(agentId: string, channelId: string, at?: string): string[];
+  removeChannel(agentId: string, channelId: string): string[];
+  listChannels(agentId: string): string[];
+  listChannelMemberships(): ReadonlyMap<string, string[]>;
   markLeft(agentId: string, at?: string): AgentRecord | undefined;
   /** Mark non-ephemeral offline agents older than `cutoffIso` as archived. Returns updated count. */
   archiveStale(cutoffIso: string, at?: string): number;
@@ -112,6 +116,21 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
   const clearAliasStmt = db.prepare('UPDATE agents SET alias = NULL WHERE agent_id = ?');
   const setChannelStmt = db.prepare(
     'UPDATE agents SET channel_id = @channel_id, is_ephemeral = 0, archived_at = NULL, left_at = NULL, last_seen = @now, heartbeat_at = @now WHERE agent_id = @agent_id',
+  );
+  const addChannelStmt = db.prepare(
+    'INSERT OR IGNORE INTO agent_channels (agent_id, channel_id, joined_at) VALUES (@agent_id, @channel_id, @now)',
+  );
+  const removeChannelStmt = db.prepare(
+    'DELETE FROM agent_channels WHERE agent_id = ? AND channel_id = ?',
+  );
+  const listChannelsStmt = db.prepare(
+    'SELECT channel_id FROM agent_channels WHERE agent_id = ? ORDER BY joined_at ASC, channel_id ASC',
+  );
+  const listAllChannelMembershipsStmt = db.prepare(
+    'SELECT agent_id, channel_id FROM agent_channels ORDER BY joined_at ASC, channel_id ASC',
+  );
+  const updatePrimaryChannelStmt = db.prepare(
+    'UPDATE agents SET channel_id = @channel_id WHERE agent_id = @agent_id',
   );
   const markLeftStmt = db.prepare(
     'UPDATE agents SET left_at = @now, archived_at = COALESCE(archived_at, @now), last_seen = @now WHERE agent_id = @agent_id',
@@ -216,6 +235,11 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
       if (stored === undefined) {
         throw new Error(`Agent ${agent.agentId} could not be read back after upsert`);
       }
+      addChannelStmt.run({
+        agent_id: stored.agentId,
+        channel_id: stored.channelId || 'general',
+        now: at,
+      });
       return stored;
     },
     get,
@@ -237,7 +261,57 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
     },
     setChannel(agentId, channelId, at = new Date().toISOString()) {
       setChannelStmt.run({ agent_id: agentId, channel_id: channelId, now: at });
+      addChannelStmt.run({ agent_id: agentId, channel_id: channelId, now: at });
       return get(agentId);
+    },
+    addChannel(agentId, channelId, at = new Date().toISOString()) {
+      addChannelStmt.run({ agent_id: agentId, channel_id: channelId, now: at });
+      return (listChannelsStmt.all(agentId) as { channel_id: string }[]).map((r) => r.channel_id);
+    },
+    removeChannel(agentId, channelId) {
+      const transact = db.transaction(() => {
+        removeChannelStmt.run(agentId, channelId);
+        let remaining = (listChannelsStmt.all(agentId) as { channel_id: string }[]).map(
+          (r) => r.channel_id,
+        );
+        const current = get(agentId);
+        if (current !== undefined) {
+          if (remaining.length === 0) {
+            addChannelStmt.run({
+              agent_id: agentId,
+              channel_id: 'general',
+              now: new Date().toISOString(),
+            });
+            remaining = ['general'];
+          }
+          if (current.channelId === channelId) {
+            updatePrimaryChannelStmt.run({
+              agent_id: agentId,
+              channel_id: remaining[0] ?? 'general',
+            });
+          }
+        }
+        return remaining;
+      });
+      return transact.immediate();
+    },
+    listChannels(agentId) {
+      return (listChannelsStmt.all(agentId) as { channel_id: string }[]).map((r) => r.channel_id);
+    },
+    listChannelMemberships() {
+      const map = new Map<string, string[]>();
+      for (const row of listAllChannelMembershipsStmt.all() as {
+        agent_id: string;
+        channel_id: string;
+      }[]) {
+        const list = map.get(row.agent_id);
+        if (list === undefined) {
+          map.set(row.agent_id, [row.channel_id]);
+        } else {
+          list.push(row.channel_id);
+        }
+      }
+      return map;
     },
     markLeft(agentId, at = new Date().toISOString()) {
       markLeftStmt.run({ agent_id: agentId, now: at });

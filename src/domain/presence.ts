@@ -48,6 +48,7 @@ export interface PresenceEntry {
   summaryUpdatedAt: string | null;
   summaryAgeSeconds: number | null;
   channelId: string;
+  channelIds: string[];
   isEphemeral: boolean;
   parentAgentId: string | null;
 }
@@ -100,8 +101,13 @@ export function presenceEntryOf(
   agent: AgentRecord,
   now: number,
   thresholds: PresenceThresholds = DEFAULT_PRESENCE_THRESHOLDS,
+  channelIds?: readonly string[],
 ): PresenceEntry {
   const archived = agent.archivedAt !== null || agent.leftAt !== null;
+  const resolvedChannels =
+    channelIds !== undefined && channelIds.length > 0
+      ? [...new Set(channelIds)]
+      : [agent.channelId];
   return {
     agentId: agent.agentId,
     kind: agent.kind,
@@ -121,6 +127,7 @@ export function presenceEntryOf(
     summaryUpdatedAt: agent.summaryUpdatedAt,
     summaryAgeSeconds: optionalAgeSecondsOf(agent.summaryUpdatedAt, now),
     channelId: agent.channelId,
+    channelIds: resolvedChannels,
     isEphemeral: agent.isEphemeral,
     parentAgentId: agent.parentAgentId,
   };
@@ -252,6 +259,7 @@ export interface BuildRosterOptions {
   channelId?: string | undefined;
   includeArchived?: boolean | undefined;
   excludeEphemeral?: boolean | undefined;
+  memberships?: ReadonlyMap<string, readonly string[]> | undefined;
 }
 
 export function buildRoster(
@@ -262,11 +270,16 @@ export function buildRoster(
 ): PresenceEntry[] {
   return agents
     .filter((agent) => {
-      if (options.channelId !== undefined && agent.channelId !== options.channelId) return false;
+      if (options.channelId !== undefined) {
+        const chs = options.memberships?.get(agent.agentId) ?? [agent.channelId];
+        if (!chs.includes(options.channelId)) return false;
+      }
       if (options.excludeEphemeral === true && agent.isEphemeral) return false;
       return true;
     })
-    .map((agent) => presenceEntryOf(agent, now, thresholds))
+    .map((agent) =>
+      presenceEntryOf(agent, now, thresholds, options.memberships?.get(agent.agentId)),
+    )
     .filter((entry) => options.includeArchived === true || entry.liveness !== 'archived')
     .sort((a, b) => {
       const byLiveness = LIVENESS_ORDER[a.liveness] - LIVENESS_ORDER[b.liveness];

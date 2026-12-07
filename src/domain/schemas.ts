@@ -341,10 +341,26 @@ export const joinChannelInputShape = {
   alias: claimMetadataField('可选：同时设置当前智能体的中文职责别名').optional(),
   summary: claimMetadataField('可选：一句话中文职责说明').optional(),
   kind: claimMetadataField('可选：智能体类型（如 codex、antigravity、claude-code）').optional(),
+  make_primary: z
+    .boolean()
+    .optional()
+    .describe('是否将该频道设为当前默认主频道（默认 true）；不会退出此前已加入的其他频道'),
   agent_id: agentIdField,
   workspace_id: workspaceIdField,
 } as const;
 export type JoinChannelInput = z.infer<z.ZodObject<typeof joinChannelInputShape>>;
+
+export const leaveChannelInputShape = {
+  channel_id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .describe('要退出的频道 ID；若退出后无剩余频道会自动回退至 general'),
+  agent_id: agentIdField,
+  workspace_id: workspaceIdField,
+} as const;
+export type LeaveChannelInput = z.infer<z.ZodObject<typeof leaveChannelInputShape>>;
 
 export const archiveChannelInputShape = {
   channel_id: z

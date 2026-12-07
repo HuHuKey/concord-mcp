@@ -110,10 +110,14 @@ export function buildStatus(
       ? allTasks
       : allTasks.filter((task) => task.channelId === options.channelId);
   const allAgents = repos.agents.list();
+  const memberships = repos.agents.listChannelMemberships();
   const agents =
     options.channelId === undefined
       ? allAgents
-      : allAgents.filter((agent) => agent.channelId === options.channelId);
+      : allAgents.filter((agent) => {
+          const chs = memberships.get(agent.agentId) ?? [agent.channelId];
+          return chs.includes(options.channelId ?? '');
+        });
   const channels = repos.channels.list(options.includeArchived === true);
   const endpointsByAgent = new Map(
     repos.agentEndpoints.list().map((endpoint) => [endpoint.agentId, endpoint] as const),
@@ -209,6 +213,7 @@ export function buildStatus(
       channelId: options.channelId,
       includeArchived: options.includeArchived,
       excludeEphemeral: options.excludeEphemeral,
+      memberships,
     }),
     staleClaims: detectStaleClaims(active, agents, now, undefined, assignmentTimes),
     communications: agents.map((agent) => {

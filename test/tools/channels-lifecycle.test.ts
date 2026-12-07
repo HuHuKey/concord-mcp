@@ -17,6 +17,7 @@ import {
   handleArchiveChannel,
   handleInspectWork,
   handleJoinChannel,
+  handleLeaveChannel,
   handleLeaveConcord,
   handleSetAlias,
   handleStartWork,
@@ -258,5 +259,46 @@ describe('channels and agent lifecycle', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('supports joining multiple channels simultaneously and leaving one via leave_channel', () => {
+    const first = handleJoinChannel(repos, {
+      channel_id: 'arch-exploration',
+      alias: '跨组协调员',
+      kind: 'antigravity',
+      agent_id: 'antigravity:multi01',
+    });
+    expect(first.channels).toEqual(['arch-exploration']);
+
+    const second = handleJoinChannel(repos, {
+      channel_id: 'core-dev',
+      agent_id: 'antigravity:multi01',
+    });
+    expect(second.channels).toEqual(['arch-exploration', 'core-dev']);
+
+    const archView = handleInspectWork(repos, { channel_id: 'arch-exploration' });
+    const coreView = handleInspectWork(repos, { channel_id: 'core-dev' });
+    if (archView.scope === 'workspace' && coreView.scope === 'workspace') {
+      expect(archView.state.presence.map((p) => p.agentId)).toContain('antigravity:multi01');
+      expect(coreView.state.presence.map((p) => p.agentId)).toContain('antigravity:multi01');
+      expect(coreView.state.presence.find((p) => p.agentId === 'antigravity:multi01')?.channelIds).toEqual([
+        'arch-exploration',
+        'core-dev',
+      ]);
+    }
+
+    const leftOne = handleLeaveChannel(repos, {
+      channel_id: 'arch-exploration',
+      agent_id: 'antigravity:multi01',
+    });
+    expect(leftOne.remainingChannels).toEqual(['core-dev']);
+    expect(leftOne.agent?.channelId).toBe('core-dev');
+
+    const leftLast = handleLeaveChannel(repos, {
+      channel_id: 'core-dev',
+      agent_id: 'antigravity:multi01',
+    });
+    expect(leftLast.remainingChannels).toEqual(['general']);
+    expect(leftLast.agent?.channelId).toBe('general');
   });
 });

@@ -34,6 +34,8 @@ import {
   inspectWorkInputShape,
   joinChannelInputShape,
   type JoinChannelInput,
+  leaveChannelInputShape,
+  type LeaveChannelInput,
   leaveConcordInputShape,
   type LeaveConcordInput,
   setAliasInputShape,
@@ -86,6 +88,7 @@ export const PUBLIC_WORKFLOW_TOOLS = [
   'finish_work',
   'set_alias',
   'join_channel',
+  'leave_channel',
   'archive_channel',
   'leave_concord',
 ] as const;
@@ -537,9 +540,10 @@ export interface JoinChannelResult {
   channel: ChannelRecord;
   agent: AgentRecord;
   createdChannel: boolean;
+  channels: string[];
 }
 
-/** Join or switch an agent into a workspace channel, creating the channel if needed. */
+/** Join or add an agent into a workspace channel (supports multi-channel membership). */
 export function handleJoinChannel(
   repos: Repositories,
   input: WithActor<JoinChannelInput> & { kind?: string | undefined },
@@ -561,6 +565,7 @@ export function handleJoinChannel(
     const existing = repos.agents.get(input.agent_id);
     const alias =
       input.alias === undefined ? undefined : claimAliasForAgent(repos, input.agent_id, input.alias, now);
+    const makePrimary = input.make_primary !== false;
     const agent =
       existing === undefined
         ? repos.agents.upsert(
@@ -581,14 +586,38 @@ export function handleJoinChannel(
               kind: existing.kind,
               alias,
               summary: input.summary,
-              channelId: channel.channelId,
+              ...(makePrimary ? { channelId: channel.channelId } : {}),
               isEphemeral: false,
               archivedAt: null,
               leftAt: null,
             },
             at,
           );
-    return { channel, agent, createdChannel };
+    const channels = repos.agents.addChannel(agent.agentId, channel.channelId, at);
+    return { channel, agent, createdChannel, channels };
+  });
+  return transact.immediate();
+}
+
+export interface LeaveChannelResult {
+  agent: AgentRecord | undefined;
+  removedChannelId: string;
+  remainingChannels: string[];
+}
+
+/** Leave a single channel while keeping other channel memberships intact. */
+export function handleLeaveChannel(
+  repos: Repositories,
+  input: WithActor<LeaveChannelInput>,
+): LeaveChannelResult {
+  const transact = repos.db.transaction(() => {
+    const remainingChannels = repos.agents.removeChannel(input.agent_id, input.channel_id);
+    const agent = repos.agents.get(input.agent_id);
+    return {
+      agent,
+      removedChannelId: input.channel_id,
+      remainingChannels,
+    };
   });
   return transact.immediate();
 }
@@ -1296,8 +1325,50 @@ export function registerWorkflowTools(
             channel_id: result.channel.channelId,
             channel_name: result.channel.name,
             created_channel: result.createdChannel,
+            channels: result.channels,
             agent_id: result.agent.agentId,
             alias: result.agent.alias,
+          },
+        },
+        callRepos,
+        requestMeta,
+      );
+    },
+  );
+
+  server.registerTool(
+    'leave_channel',
+    {
+      title: '退出频道',
+      description:
+        '退出指定的单个频道（保留你在其他已加入频道中的成员身份；若退出后无剩余频道则自动回退到 general）。',
+      inputSchema: leaveChannelInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const callRepos = workspace?.repos ?? repos;
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const actorArgs = withActor(callRepos, args, requestMeta);
+      const result = handleLeaveChannel(callRepos, actorArgs);
+      onWrite?.(workspace);
+      const label = formatAgentLabel(actorArgs.agent_id, result.agent?.alias);
+      return withSessionAdvisories(
+        {
+          content: [
+            {
+              type: 'text',
+              text: withWorkspaceText(
+                `已退出频道 #${result.removedChannelId}：${label}（当前所属频道：${result.remainingChannels.map((c) => `#${c}`).join('、')}）。`,
+                workspace,
+              ),
+            },
+          ],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            removed_channel_id: result.removedChannelId,
+            remaining_channels: result.remainingChannels,
+            agent_id: actorArgs.agent_id,
+            alias: result.agent?.alias ?? null,
           },
         },
         callRepos,
