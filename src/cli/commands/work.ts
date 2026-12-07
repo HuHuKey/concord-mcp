@@ -30,7 +30,15 @@ import { findAvailableUpdate, type AvailableUpdate } from '../../update-notifier
 import { VERSION } from '../../version.js';
 import { WorkspaceManager } from '../../workspaces/manager.js';
 
-export const WORK_ACTIONS = ['start', 'inspect', 'update', 'transfer', 'finish'] as const;
+export const WORK_ACTIONS = [
+  'start',
+  'inspect',
+  'update',
+  'transfer',
+  'finish',
+  'alias',
+  'leave',
+] as const;
 export type WorkAction = (typeof WORK_ACTIONS)[number];
 
 const ACTION_DESCRIPTIONS: Readonly<Record<WorkAction, string>> = {
@@ -39,6 +47,8 @@ const ACTION_DESCRIPTIONS: Readonly<Record<WorkAction, string>> = {
   update: 'Record progress or a decision on a task, or message another agent (update_work)',
   transfer: 'Assign, accept, decline, release, reassign, offer, or reopen a task (transfer_work)',
   finish: 'Record evidence and hand off, mark review-ready, complete, or close (finish_work)',
+  alias: 'Set or clear a human-readable role alias for this agent (set_alias)',
+  leave: 'Gracefully disconnect from Concord and stop background wake watcher (leave_concord)',
 };
 
 const WORK_HELP = `
@@ -62,6 +72,7 @@ const workFlagsSchema = z.object({
   outcome: z.string().optional(),
   summary: z.string().optional(),
   message: z.string().optional(),
+  alias: z.string().optional(),
 });
 export type WorkFlags = z.infer<typeof workFlagsSchema>;
 const commandOptionsSchema = workFlagsSchema.extend({ json: z.string().optional() });
@@ -110,14 +121,17 @@ const FLAGS: Readonly<Record<FlagName, FlagSpec>> = {
   },
   summary: { usage: '--summary <text>', field: 'what_changed', help: 'What changed' },
   message: { usage: '--message <id>', field: 'message_id', help: 'Message thread to read' },
+  alias: { usage: '--alias <name>', field: 'alias', help: 'Role-based display alias (empty to clear)' },
 };
 
 const ACTION_FLAGS: Readonly<Record<WorkAction, readonly FlagName[]>> = {
-  start: ['task', 'title', 'files'],
+  start: ['task', 'title', 'files', 'alias'],
   inspect: ['task', 'message'],
   update: ['task', 'type', 'content'],
   transfer: ['task', 'action', 'to', 'expectedVersion'],
   finish: ['task', 'expectedVersion', 'outcome', 'summary'],
+  alias: ['alias'],
+  leave: [],
 };
 
 const jsonObjectSchema = z.record(z.string(), z.json());
@@ -330,8 +344,10 @@ export async function runWork(
     client = new Client({ name: 'concord-cli', version: VERSION });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const toolName =
+      action === 'alias' ? 'set_alias' : action === 'leave' ? 'leave_concord' : `${action}_work`;
     const raw = await client.callTool({
-      name: `${action}_work`,
+      name: toolName,
       arguments: toolArguments(action, json, flags, kind),
     });
     // The in-memory transport hands objects over unserialized; a stdio client

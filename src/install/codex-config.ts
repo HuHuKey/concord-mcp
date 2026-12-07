@@ -76,22 +76,22 @@ const HOOKS_END = '# <<< concord hooks <<<';
  * hook reads the payload to work out which agent it is.
  */
 const CONCORD_HOOKS_BLOCK = `${HOOKS_BEGIN}
-# Delivers Concord messages from other agents into this session. Remove this
-# block (markers included) to opt out.
-[[hooks.SessionStart]]
-[[hooks.SessionStart.hooks]]
+# Delivers Concord messages from other agents into this session (opt-in on UserPromptSubmit,
+# with background idle wake via \`concord wake watch --provider codex\`). Remove this block to opt out.
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
 type = "command"
-command = "concord inbox register --from-hook --provider codex"
+command = "concord wake hook-prompt-submit --provider codex"
 
 [[hooks.PostToolUse]]
 [[hooks.PostToolUse.hooks]]
 type = "command"
-command = "concord inbox drain --from-hook --provider codex --format post-tool-use"
+command = "concord wake hook-drain --provider codex --format post-tool-use"
 
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
-command = "concord inbox drain --from-hook --provider codex --format stop"
+command = "concord wake hook-drain --provider codex --format stop"
 ${HOOKS_END}`;
 
 /** The table headers this block owns. Anything else inside it came from Codex. */

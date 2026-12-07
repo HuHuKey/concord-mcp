@@ -324,4 +324,9 @@ export const migrations: readonly string[] = [
   `
   ALTER TABLE agents ADD COLUMN parent_agent_id TEXT;
   `,
+  // 022 — human-readable role alias for an agent. Unlike agent_id, alias is
+  // mutable and never changes the underlying scheduling/routing identity.
+  `
+  ALTER TABLE agents ADD COLUMN alias TEXT;
+  `,
 ];

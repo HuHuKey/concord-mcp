@@ -1,4 +1,5 @@
 import type { AgentRecord, Repositories } from '../db/index.js';
+import { claimAliasForAgent } from '../domain/alias.js';
 import type { AgentIdentity } from '../domain/identity.js';
 import type { RegisterAgentInput } from '../domain/operations.js';
 import { buildRoster, type PresenceEntry } from '../domain/presence.js';
@@ -33,10 +34,13 @@ export function handleRegisterAgent(
 ): RegisterAgentResult {
   const agentId = input.agent_id;
   const firstRegistration = repos.agents.get(agentId) === undefined;
+  const alias =
+    input.alias === undefined ? undefined : claimAliasForAgent(repos, agentId, input.alias, now);
 
   const agent = repos.agents.upsert({
     agentId,
     kind: input.kind,
+    alias,
     owner: input.owner,
     model: input.model,
     pid: input.pid,

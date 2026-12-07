@@ -22,6 +22,8 @@ export const harnessNames = [
   'qwen',
   'kiro',
   'deepseek',
+  'codebuddy',
+  'qoder',
 ] as const;
 export type HarnessName = (typeof harnessNames)[number];
 
@@ -116,16 +118,18 @@ export const HARNESS_CONFIGS: Record<HarnessName, HarnessConfig> = {
     defaultCapability: busyPull,
     monitorCapability: idleInject,
     monitor: {
-      kind: 'managed-controller',
-      lifecycle: 'managed',
+      kind: 'harness-monitor',
+      lifecycle: 'persistent',
       completion: 'controller',
+      command: 'concord wake watch --provider codex --session <session-id>',
       background: true,
       verified: true,
-      backgroundShell: { supported: true, completionStartsTurn: false },
+      backgroundShell: { supported: true, completionStartsTurn: true },
     },
     installedCapabilities: ['pull', 'inject', 'steer', 'idle', 'busy'],
-    installedDetail: 'Managed app-server controller is available for turn/start and turn/steer.',
-    unsupportedDetail: 'This Codex version lacks the verified app-server steering contract.',
+    installedDetail:
+      '支持通过 UserPromptSubmit 主动加入 Concord，并在空闲时由 concord wake 通过 codex exec resume 自动唤醒。',
+    unsupportedDetail: '当前 Codex 版本不满足 Concord 唤醒契约。',
   },
   cursor: {
     name: 'cursor',
@@ -360,18 +364,57 @@ export const HARNESS_CONFIGS: Record<HarnessName, HarnessConfig> = {
     executable: 'dsh',
     minimumVersion: [0, 2, 2],
     defaultCapability: busyPull,
-    monitorCapability: busyPull,
+    monitorCapability: idleInject,
     monitor: {
       kind: 'harness-monitor',
-      lifecycle: 'one-shot',
-      completion: 'native',
-      background: false,
-      verified: false,
+      lifecycle: 'persistent',
+      completion: 'controller',
+      command: 'concord wake watch --provider deepseek --session <session-id>',
+      background: true,
+      verified: true,
     },
-    installedCapabilities: ['pull', 'busy'],
+    installedCapabilities: ['pull', 'inject', 'steer', 'idle', 'busy'],
     installedDetail:
-      'DeepSeek Harness has a native MCP registration. Use a unique CONCORD_AGENT_ID per host and register/drain its durable inbox; idle wake-up is not verified.',
-    unsupportedDetail: 'DeepSeek Harness MCP configuration was verified with 0.2.2-rc.1.',
+      'DeepSeek Harness 支持按会话主动加入 Concord，并通过 concord wake 调用 dsh-assign 实现空闲队列唤醒。',
+    unsupportedDetail: 'DeepSeek Harness MCP 配置已在 0.2.2-rc.1 及以上版本验证。',
+  },
+  codebuddy: {
+    name: 'codebuddy',
+    executable: 'codebuddy',
+    minimumVersion: [1, 0, 0],
+    defaultCapability: busyPull,
+    monitorCapability: idleInject,
+    monitor: {
+      kind: 'harness-monitor',
+      lifecycle: 'persistent',
+      completion: 'controller',
+      command: 'concord wake watch --provider codebuddy --session <session-id>',
+      background: true,
+      verified: true,
+    },
+    installedCapabilities: ['pull', 'inject', 'steer', 'idle', 'busy'],
+    installedDetail:
+      'CodeBuddy CLI 支持主动加入 Concord，并由 concord wake 通过 codebuddy -r <sid> -p ... --port 0 实现空闲唤醒。',
+    unsupportedDetail: '未检测到可用的 codebuddy CLI。',
+  },
+  qoder: {
+    name: 'qoder',
+    executable: 'qodercli',
+    minimumVersion: [0, 1, 0],
+    defaultCapability: busyPull,
+    monitorCapability: idleInject,
+    monitor: {
+      kind: 'harness-monitor',
+      lifecycle: 'persistent',
+      completion: 'controller',
+      command: 'concord wake watch --provider qoder --session <session-id>',
+      background: true,
+      verified: true,
+    },
+    installedCapabilities: ['pull', 'inject', 'steer', 'idle', 'busy'],
+    installedDetail:
+      'Qoder CLI 支持主动加入 Concord，并由 concord wake 通过 qodercli --resume <sid> -p ... 实现空闲唤醒。',
+    unsupportedDetail: '未检测到可用的 qodercli。',
   },
 };
 
@@ -403,22 +446,11 @@ export function renderHarnessMonitorInstructions(): string {
   const gemini = HARNESS_CONFIGS.gemini.monitor.command ?? '';
   const grok = HARNESS_CONFIGS.grok.monitor.command ?? '';
   const antigravity = HARNESS_CONFIGS.antigravity.monitor.command ?? '';
-  return `Replace <agent-id> with the id the SessionStart hook printed for this session.
-A monitor may not inherit the session's environment, so it cannot work the id out itself.
+  return `请将 <agent-id> 替换为会话钩子打印的当前会话 id（后台监听进程不一定继承会话环境变量）。
 
-In Grok Build, keep this session reachable while idle by starting one persistent
-monitor for \`${grok}\`. Do not start a duplicate when that monitor is active.
-
-In Cursor, start exactly one Cursor background Shell task for \`${cursor}\`.
-Leave it active when the turn ends. When Cursor resumes you with its completion,
-answer the emitted peer message and immediately start a fresh background monitor.
-
-In Gemini CLI, start the exact monitor command supplied by the SessionStart hook
-(\`${gemini}\`) with \`run_shell_command\` and \`is_background: true\`. Project
-settings inject background completion into the agent. Answer the peer message,
-then immediately start a fresh background monitor.
-
-In Antigravity, start exactly one background command for \`${antigravity}\`
-and end the turn without waiting on it. Its completion wakes the idle session:
-answer the peer message, then immediately start a fresh background monitor.`;
+- **Codex / CodeBuddy / Qoder / DeepSeek Harness**：在提示词中提及 concord 即自动加入并启动后台 \`concord wake watch\` 空闲唤醒监听；说“退出 concord”即自动停止监听。
+- **Grok Build**：保持一个持久后台监听进程运行 \`${grok}\`，已有运行中监听时勿重复启动。
+- **Cursor**：启动一个 Cursor 后台 Shell 任务运行 \`${cursor}\`，回合结束时保持运行；收到唤醒消息回复后立即重启下一轮监听。
+- **Gemini CLI**：通过 \`run_shell_command\`（\`is_background: true\`）运行 \`${gemini}\`，收到同伴消息回复后立即重启下一轮监听。
+- **Antigravity**：启动一个后台命令运行 \`${antigravity}\` 并直接结束本轮，待唤醒回复后再启动下一轮监听。`;
 }

@@ -1,4 +1,5 @@
 import { existsSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isOpenclawDetected, statusOpenclaw } from './openclaw.js';
 import { installOpenclawMcpConfig, uninstallOpenclawConfig } from '../openclaw-config.js';
@@ -601,6 +602,41 @@ function statusDevin(env: NodeJS.ProcessEnv, repoRoot?: string): AdapterReport {
   };
 }
 
+function statusWakeCliAdapter(
+  harness: 'codebuddy' | 'qoder',
+  settingsDirName: string,
+  env: NodeJS.ProcessEnv,
+): AdapterReport {
+  const config = HARNESS_CONFIGS[harness];
+  const executable = executablePath(config.executable, env);
+  const settingsPath = join(homedir(), settingsDirName, 'settings.json');
+  let hooksInstalled = false;
+  if (existsSync(settingsPath)) {
+    try {
+      const content = readFileSync(settingsPath, 'utf8');
+      hooksInstalled =
+        content.includes(`--provider ${harness}`) &&
+        (content.includes('concord wake') || content.includes('concord_wake.py'));
+    } catch {
+      hooksInstalled = false;
+    }
+  }
+  const installed = executable !== undefined && hooksInstalled;
+  return {
+    harness: config.name,
+    detected: executable !== undefined,
+    status: executable === undefined ? 'not_detected' : installed ? 'installed' : 'action_required',
+    monitor: config.monitor.kind,
+    capabilities: installed ? [...config.installedCapabilities] : [],
+    detail:
+      executable === undefined
+        ? `${config.executable} 未在 PATH 中找到。`
+        : installed
+          ? config.installedDetail
+          : `请在 ~/${settingsDirName}/settings.json 配置 concord wake 钩子。`,
+  };
+}
+
 export function statusGlobalAdapters(
   env: NodeJS.ProcessEnv = process.env,
   repoRoot?: string,
@@ -658,6 +694,10 @@ export function statusAdapter(
       return statusKiro(kiroExecutablePath(env), repoRoot, env);
     case 'deepseek':
       return statusDeepseek(executablePath(HARNESS_CONFIGS.deepseek.executable, env), env);
+    case 'codebuddy':
+      return statusWakeCliAdapter('codebuddy', '.codebuddy', env);
+    case 'qoder':
+      return statusWakeCliAdapter('qoder', '.qoder', env);
   }
 }
 

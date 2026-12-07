@@ -31,6 +31,7 @@ export const DEFAULT_PRESENCE_THRESHOLDS: PresenceThresholds = {
 export interface PresenceEntry {
   agentId: string;
   kind: string;
+  alias: string | null;
   owner: string | null;
   summary: string | null;
   status: AgentStatus;
@@ -100,6 +101,7 @@ export function presenceEntryOf(
   return {
     agentId: agent.agentId,
     kind: agent.kind,
+    alias: agent.alias,
     owner: agent.owner,
     summary: agent.summary,
     status: agent.status,

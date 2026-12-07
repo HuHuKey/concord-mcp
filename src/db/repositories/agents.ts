@@ -7,6 +7,7 @@ import { type AgentRecord, type AgentStatus, parseAgentRow } from '../rows.js';
 export interface NewAgent {
   agentId: string;
   kind: string;
+  alias?: string | null | undefined;
   owner?: string | null | undefined;
   model?: string | null | undefined;
   pid?: number | null | undefined;
@@ -22,6 +23,9 @@ export interface AgentRepository {
   upsert(agent: NewAgent, at?: string): AgentRecord;
   get(agentId: string): AgentRecord | undefined;
   list(): AgentRecord[];
+  findByAlias(alias: string): AgentRecord[];
+  setAlias(agentId: string, alias: string | null, at?: string): AgentRecord | undefined;
+  clearAlias(agentId: string): AgentRecord | undefined;
   heartbeat(agentId: string, at?: string): AgentRecord | undefined;
   /** Never changes the reported status, so a `done` agent that keeps writing stays `done`. */
   recordActivity(agentId: string, at?: string): AgentRecord | undefined;
@@ -30,6 +34,7 @@ export interface AgentRepository {
 const rawListSchema = z.array(z.unknown());
 
 const PATCH_FIELDS = [
+  'alias',
   'owner',
   'model',
   'pid',
@@ -84,6 +89,13 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
   const upsertStmt = db.prepare(buildUpsertSql());
   const getStmt = db.prepare('SELECT * FROM agents WHERE agent_id = ?');
   const listStmt = db.prepare('SELECT * FROM agents ORDER BY first_seen ASC, agent_id ASC');
+  const findByAliasStmt = db.prepare(
+    'SELECT * FROM agents WHERE alias IS NOT NULL AND LOWER(TRIM(alias)) = LOWER(TRIM(?)) ORDER BY last_seen DESC, agent_id ASC',
+  );
+  const setAliasStmt = db.prepare(
+    'UPDATE agents SET alias = @alias, last_seen = @now, heartbeat_at = @now WHERE agent_id = @agent_id',
+  );
+  const clearAliasStmt = db.prepare('UPDATE agents SET alias = NULL WHERE agent_id = ?');
   const heartbeatStmt = db.prepare(
     'UPDATE agents SET heartbeat_at = @now, last_seen = @now WHERE agent_id = @agent_id',
   );
@@ -105,6 +117,8 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
       upsertStmt.run({
         agent_id: agent.agentId,
         kind: agent.kind,
+        alias: agent.alias ?? null,
+        alias_set: isSet(agent.alias),
         owner: agent.owner ?? null,
         owner_set: isSet(agent.owner),
         model: agent.model ?? null,
@@ -136,6 +150,18 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
     list() {
       const raw: unknown = listStmt.all();
       return rawListSchema.parse(raw).map(parseAgentRow);
+    },
+    findByAlias(alias) {
+      const raw: unknown = findByAliasStmt.all(alias);
+      return rawListSchema.parse(raw).map(parseAgentRow);
+    },
+    setAlias(agentId, alias, at = new Date().toISOString()) {
+      setAliasStmt.run({ agent_id: agentId, alias, now: at });
+      return get(agentId);
+    },
+    clearAlias(agentId) {
+      clearAliasStmt.run(agentId);
+      return get(agentId);
     },
     heartbeat(agentId, at = new Date().toISOString()) {
       heartbeatStmt.run({ agent_id: agentId, now: at });
