@@ -329,4 +329,37 @@ export const migrations: readonly string[] = [
   `
   ALTER TABLE agents ADD COLUMN alias TEXT;
   `,
+  // 023 — workspace channels and agent lifecycle fields (ephemeral/archived/left).
+  // Existing rows default into the 'general' channel so legacy stores upgrade cleanly.
+  `
+  CREATE TABLE channels (
+    project      TEXT NOT NULL DEFAULT '',
+    channel_id   TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    description  TEXT,
+    branch_hint  TEXT,
+    status       TEXT NOT NULL DEFAULT 'active',
+    created_at   TEXT NOT NULL,
+    archived_at  TEXT,
+    PRIMARY KEY (project, channel_id),
+    CHECK (status IN ('active', 'archived'))
+  );
+
+  INSERT OR IGNORE INTO channels (project, channel_id, name, description, status, created_at)
+  VALUES ('', 'general', 'general', '默认工作区协作频道', 'active', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+  ALTER TABLE agents ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'general';
+  ALTER TABLE agents ADD COLUMN is_ephemeral INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE agents ADD COLUMN archived_at TEXT;
+  ALTER TABLE agents ADD COLUMN left_at TEXT;
+
+  ALTER TABLE tasks ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'general';
+  ALTER TABLE agent_messages ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'general';
+  ALTER TABLE events ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'general';
+
+  CREATE INDEX idx_agents_channel ON agents(channel_id, last_seen);
+  CREATE INDEX idx_tasks_channel ON tasks(project, channel_id, updated_at);
+  CREATE INDEX idx_agent_messages_channel ON agent_messages(project, channel_id, created_at, message_id);
+  CREATE INDEX idx_events_channel ON events(project, channel_id, created_at);
+  `,
 ];

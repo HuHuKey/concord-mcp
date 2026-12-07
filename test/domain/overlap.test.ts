@@ -32,6 +32,7 @@ function task(partial: Partial<TaskRecord> & { taskId: string }): TaskRecord {
     version: partial.version ?? 1,
     assignedAgentId: partial.assignedAgentId ?? null,
     leaseExpiresAt: partial.leaseExpiresAt ?? null,
+    channelId: partial.channelId ?? 'general',
     createdAt: '2026-07-17T00:00:00.000Z',
     updatedAt: '2026-07-17T00:00:00.000Z',
   };

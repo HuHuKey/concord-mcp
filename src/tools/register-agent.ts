@@ -49,9 +49,20 @@ export function handleRegisterAgent(
     branch: input.branch,
     summary: input.summary,
     status: input.status,
+    parentAgentId: input.parent_agent_id,
+    channelId: input.channel_id,
+    isEphemeral: input.is_ephemeral ?? false,
+    archivedAt: null,
+    leftAt: null,
   });
 
   return { agent, firstRegistration, roster: buildRoster(repos.agents.list(), now) };
+}
+
+export interface EnsureAgentOptions {
+  isEphemeral?: boolean | undefined;
+  parentAgentId?: string | null | undefined;
+  channelId?: string | undefined;
 }
 
 /**
@@ -60,15 +71,33 @@ export function handleRegisterAgent(
  * Called by every channel that knows only who it is and nothing about the work
  * — the MCP server at startup, the relay, the SessionStart hooks. For a known
  * session it is only a heartbeat, plus a cwd if none is stored.
+ *
+ * Passive registrations without an explicit alias default to `isEphemeral: true`
+ * until the agent explicitly joins via `set_alias`, `start_work`, `join_channel`,
+ * or sends a message — preventing unnamed subagents from cluttering the roster.
  */
 export function ensureAgentRegistered(
   repos: Repositories,
   identity: Pick<AgentIdentity, 'agentId' | 'kind'>,
   cwd: string | null = null,
+  options: EnsureAgentOptions = {},
 ): AgentRecord {
   const existing = repos.agents.get(identity.agentId);
   if (existing === undefined) {
-    return repos.agents.upsert({ agentId: identity.agentId, kind: identity.kind, cwd });
+    const parentAgentId =
+      options.parentAgentId !== undefined
+        ? options.parentAgentId
+        : (process.env['CONCORD_PARENT_AGENT_ID']?.trim() || null);
+    const channelId =
+      options.channelId ?? (process.env['CONCORD_CHANNEL_ID']?.trim() || 'general');
+    return repos.agents.upsert({
+      agentId: identity.agentId,
+      kind: identity.kind,
+      cwd,
+      parentAgentId,
+      channelId,
+      isEphemeral: options.isEphemeral ?? true,
+    });
   }
   return repos.agents.upsert({
     agentId: existing.agentId,

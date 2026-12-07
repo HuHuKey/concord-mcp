@@ -9,6 +9,7 @@ import {
   type AgentMessageRepository,
 } from './repositories/agent-messages.js';
 import { createAgentRepository, type AgentRepository } from './repositories/agents.js';
+import { createChannelRepository, type ChannelRepository } from './repositories/channels.js';
 import { createEventRepository, type EventRepository } from './repositories/events.js';
 import { createHandoffRepository, type HandoffRepository } from './repositories/handoffs.js';
 import {
@@ -41,6 +42,8 @@ export type {
   OwnershipEventRepository,
 } from './repositories/ownership-events.js';
 export type { NewAgent, AgentRepository } from './repositories/agents.js';
+export type { UpsertChannelInput, ChannelRepository } from './repositories/channels.js';
+export { DEFAULT_CHANNEL_ID } from './repositories/channels.js';
 export type { NewAgentEndpoint, AgentEndpointRepository } from './repositories/agent-endpoints.js';
 export type { SessionBinding, SessionBindingRepository } from './repositories/session-bindings.js';
 export type {
@@ -62,6 +65,8 @@ export type {
   AgentRecord,
   AgentStatus,
   AgentExecutionStatus,
+  ChannelRecord,
+  ChannelStatus,
   OwnershipEventRecord,
   HandoffDeliveryStatus,
   AgentEndpointRecord,
@@ -85,6 +90,7 @@ export interface Repositories {
   taskUpdates: TaskUpdateRepository;
   events: EventRepository;
   agents: AgentRepository;
+  channels: ChannelRepository;
   agentEndpoints: AgentEndpointRepository;
   agentMessages: AgentMessageRepository;
   sessionBindings: SessionBindingRepository;
@@ -106,6 +112,7 @@ export function createRepositories(
     taskUpdates: createTaskUpdateRepository(db, project),
     events: createEventRepository(db, project),
     agents: createAgentRepository(db),
+    channels: createChannelRepository(db, project),
     agentEndpoints: createAgentEndpointRepository(db),
     agentMessages: createAgentMessageRepository(db, project),
     sessionBindings: createSessionBindingRepository(db),

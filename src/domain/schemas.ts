@@ -41,6 +41,14 @@ const workspaceIdField = z
     'Workspace id returned by a Concord operation. Omit to use the automatically resolved repository workspace.',
   );
 
+const channelIdField = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .optional()
+  .describe('所属协作频道 ID（如 general、arch-exploration）；默认取当前智能体频道或 general');
+
 const serializedToolParameterPattern = /<\/\s*(?:summary|notes)\s*>|<\s*parameter\s+name\s*=/i;
 
 /**
@@ -120,6 +128,7 @@ export const startWorkInputShape = {
   domains: z.array(z.string()).optional().describe('Product domains touched'),
   risk_tags: z.array(z.string()).optional().describe('Risk tags shared with related work'),
   notes: claimMetadataField('Concise task notes').optional(),
+  channel_id: channelIdField,
   workspace_id: workspaceIdField,
 } as const;
 export type StartWorkInput = z.infer<z.ZodObject<typeof startWorkInputShape>>;
@@ -158,6 +167,11 @@ export const inspectWorkInputShape = {
     .boolean()
     .optional()
     .describe('Include superseded decisions in task context (hidden by default)'),
+  channel_id: channelIdField,
+  include_archived: z
+    .boolean()
+    .optional()
+    .describe('工作区总览时是否包含已归档智能体与频道（默认 false）'),
   workspace_id: workspaceIdField,
 } as const;
 export type InspectWorkInput = z.infer<z.ZodObject<typeof inspectWorkInputShape>>;
@@ -214,6 +228,7 @@ export const updateWorkInputShape = {
     .literal('steer')
     .optional()
     .describe('Live delivery mode; steer is the only mode in v1'),
+  channel_id: channelIdField,
   workspace_id: workspaceIdField,
 } as const;
 export type UpdateWorkInput = z.infer<z.ZodObject<typeof updateWorkInputShape>>;
@@ -296,6 +311,7 @@ export const setAliasInputShape = {
       '根据当前委派任务或职责设置的简短中文别名（如“回测评审”“前端开发”）。传 null 或空字符串清除别名；不会改变你的规范 agent_id。',
     ),
   summary: claimMetadataField('可选：一句话中文职责说明').optional(),
+  channel_id: channelIdField,
   agent_id: agentIdField,
   workspace_id: workspaceIdField,
 } as const;
@@ -311,3 +327,36 @@ export const leaveConcordInputShape = {
   workspace_id: workspaceIdField,
 } as const;
 export type LeaveConcordInput = z.infer<z.ZodObject<typeof leaveConcordInputShape>>;
+
+export const joinChannelInputShape = {
+  channel_id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .describe('要加入或切换到的频道 ID（如 arch-exploration、ope-diagnostic；不存在时会自动创建）'),
+  name: claimMetadataField('可选：频道显示名称，创建新频道时使用').optional(),
+  description: claimMetadataField('可选：频道说明或协作目标').optional(),
+  branch_hint: claimMetadataField('可选：关联分支或前缀提示').optional(),
+  alias: claimMetadataField('可选：同时设置当前智能体的中文职责别名').optional(),
+  summary: claimMetadataField('可选：一句话中文职责说明').optional(),
+  kind: claimMetadataField('可选：智能体类型（如 codex、antigravity、claude-code）').optional(),
+  agent_id: agentIdField,
+  workspace_id: workspaceIdField,
+} as const;
+export type JoinChannelInput = z.infer<z.ZodObject<typeof joinChannelInputShape>>;
+
+export const archiveChannelInputShape = {
+  channel_id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .describe('要归档的频道 ID（不可归档默认 general 频道）'),
+  archive_agents: z
+    .boolean()
+    .optional()
+    .describe('是否同时归档该频道下的离线智能体（默认 true）'),
+  workspace_id: workspaceIdField,
+} as const;
+export type ArchiveChannelInput = z.infer<z.ZodObject<typeof archiveChannelInputShape>>;

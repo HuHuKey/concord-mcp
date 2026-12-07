@@ -17,6 +17,10 @@ export interface NewAgent {
   summary?: string | null | undefined;
   status?: AgentStatus | undefined;
   parentAgentId?: string | null | undefined;
+  channelId?: string | undefined;
+  isEphemeral?: boolean | undefined;
+  archivedAt?: string | null | undefined;
+  leftAt?: string | null | undefined;
 }
 
 export interface AgentRepository {
@@ -26,6 +30,12 @@ export interface AgentRepository {
   findByAlias(alias: string): AgentRecord[];
   setAlias(agentId: string, alias: string | null, at?: string): AgentRecord | undefined;
   clearAlias(agentId: string): AgentRecord | undefined;
+  setChannel(agentId: string, channelId: string, at?: string): AgentRecord | undefined;
+  markLeft(agentId: string, at?: string): AgentRecord | undefined;
+  /** Mark non-ephemeral offline agents older than `cutoffIso` as archived. Returns updated count. */
+  archiveStale(cutoffIso: string, at?: string): number;
+  /** Delete unnamed ephemeral agents with zero messages and zero tasks older than `cutoffIso`. Returns deleted count. */
+  pruneEphemeral(cutoffIso: string): number;
   heartbeat(agentId: string, at?: string): AgentRecord | undefined;
   /** Never changes the reported status, so a `done` agent that keeps writing stays `done`. */
   recordActivity(agentId: string, at?: string): AgentRecord | undefined;
@@ -42,9 +52,13 @@ const PATCH_FIELDS = [
   'worktree',
   'branch',
   'parent_agent_id',
+  'channel_id',
+  'is_ephemeral',
+  'archived_at',
+  'left_at',
 ] as const;
 
-function isSet(value: string | number | null | undefined): number {
+function isSet(value: string | number | boolean | null | undefined): number {
   return value === undefined ? 0 : 1;
 }
 
@@ -93,9 +107,59 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
     'SELECT * FROM agents WHERE alias IS NOT NULL AND LOWER(TRIM(alias)) = LOWER(TRIM(?)) ORDER BY last_seen DESC, agent_id ASC',
   );
   const setAliasStmt = db.prepare(
-    'UPDATE agents SET alias = @alias, last_seen = @now, heartbeat_at = @now WHERE agent_id = @agent_id',
+    'UPDATE agents SET alias = @alias, is_ephemeral = CASE WHEN @alias IS NOT NULL THEN 0 ELSE is_ephemeral END, archived_at = NULL, left_at = NULL, last_seen = @now, heartbeat_at = @now WHERE agent_id = @agent_id',
   );
   const clearAliasStmt = db.prepare('UPDATE agents SET alias = NULL WHERE agent_id = ?');
+  const setChannelStmt = db.prepare(
+    'UPDATE agents SET channel_id = @channel_id, is_ephemeral = 0, archived_at = NULL, left_at = NULL, last_seen = @now, heartbeat_at = @now WHERE agent_id = @agent_id',
+  );
+  const markLeftStmt = db.prepare(
+    'UPDATE agents SET left_at = @now, archived_at = COALESCE(archived_at, @now), last_seen = @now WHERE agent_id = @agent_id',
+  );
+  const archiveStaleStmt = db.prepare(`
+    UPDATE agents
+    SET archived_at = @now
+    WHERE archived_at IS NULL
+      AND (
+        left_at IS NOT NULL
+        OR (
+          last_seen < @cutoff
+          AND NOT EXISTS (
+            SELECT 1 FROM agent_endpoints ep
+            WHERE ep.agent_id = agents.agent_id AND ep.status = 'connected'
+              AND (ep.expires_at IS NULL OR ep.expires_at >= @now)
+          )
+        )
+      )
+  `);
+  const pruneEphemeralStmt = db.prepare(`
+    DELETE FROM agents
+    WHERE is_ephemeral = 1
+      AND (alias IS NULL OR TRIM(alias) = '')
+      AND last_seen < @cutoff
+      AND NOT EXISTS (
+        SELECT 1 FROM agent_messages m
+        WHERE m.sender_agent_id = agents.agent_id OR m.recipient_agent_id = agents.agent_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM tasks t
+        WHERE t.agent_id = agents.agent_id OR t.assigned_agent_id = agents.agent_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM agent_endpoints ep
+        WHERE ep.agent_id = agents.agent_id AND ep.status = 'connected'
+          AND (ep.expires_at IS NULL OR ep.expires_at >= @now)
+      )
+  `);
+  const cleanPrunedEndpointsStmt = db.prepare(
+    'DELETE FROM agent_endpoints WHERE agent_id NOT IN (SELECT agent_id FROM agents)',
+  );
+  const cleanPrunedBindingsStmt = db.prepare(
+    'DELETE FROM session_bindings WHERE agent_id NOT IN (SELECT agent_id FROM agents)',
+  );
+  const cleanPrunedWaitStmt = db.prepare(
+    'DELETE FROM user_wait_allowances WHERE agent_id NOT IN (SELECT agent_id FROM agents)',
+  );
   const heartbeatStmt = db.prepare(
     'UPDATE agents SET heartbeat_at = @now, last_seen = @now WHERE agent_id = @agent_id',
   );
@@ -133,6 +197,14 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
         branch_set: isSet(agent.branch),
         parent_agent_id: agent.parentAgentId ?? null,
         parent_agent_id_set: isSet(agent.parentAgentId),
+        channel_id: agent.channelId ?? 'general',
+        channel_id_set: isSet(agent.channelId),
+        is_ephemeral: agent.isEphemeral === true ? 1 : 0,
+        is_ephemeral_set: isSet(agent.isEphemeral),
+        archived_at: agent.archivedAt ?? null,
+        archived_at_set: isSet(agent.archivedAt),
+        left_at: agent.leftAt ?? null,
+        left_at_set: isSet(agent.leftAt),
         summary: agent.summary ?? null,
         summary_set: isSet(agent.summary),
         status,
@@ -162,6 +234,30 @@ export function createAgentRepository(db: ConcordDatabase): AgentRepository {
     clearAlias(agentId) {
       clearAliasStmt.run(agentId);
       return get(agentId);
+    },
+    setChannel(agentId, channelId, at = new Date().toISOString()) {
+      setChannelStmt.run({ agent_id: agentId, channel_id: channelId, now: at });
+      return get(agentId);
+    },
+    markLeft(agentId, at = new Date().toISOString()) {
+      markLeftStmt.run({ agent_id: agentId, now: at });
+      return get(agentId);
+    },
+    archiveStale(cutoffIso, at = new Date().toISOString()) {
+      return archiveStaleStmt.run({ cutoff: cutoffIso, now: at }).changes;
+    },
+    pruneEphemeral(cutoffIso) {
+      const transact = db.transaction(() => {
+        const now = new Date().toISOString();
+        const info = pruneEphemeralStmt.run({ cutoff: cutoffIso, now });
+        if (info.changes > 0) {
+          cleanPrunedEndpointsStmt.run();
+          cleanPrunedBindingsStmt.run();
+          cleanPrunedWaitStmt.run();
+        }
+        return info.changes;
+      });
+      return transact.immediate();
     },
     heartbeat(agentId, at = new Date().toISOString()) {
       heartbeatStmt.run({ agent_id: agentId, now: at });

@@ -7,6 +7,7 @@ import { parseEventRow, type EventRecord, type EventStatus, type ToolName } from
 /** Input for recording a tool-invocation event (adoption + provenance log). */
 export interface NewEvent {
   taskId: string | null;
+  channelId?: string | undefined;
   tool: ToolName;
   status: EventStatus;
   detail: string | null;
@@ -25,8 +26,8 @@ export function createEventRepository(
   project: string = LOCAL_PROJECT,
 ): EventRepository {
   const insertStmt = db.prepare(`
-    INSERT INTO events (project, task_id, tool, status, detail, created_at)
-    VALUES (@project, @task_id, @tool, @status, @detail, @created_at)
+    INSERT INTO events (project, channel_id, task_id, tool, status, detail, created_at)
+    VALUES (@project, @channel_id, @task_id, @tool, @status, @detail, @created_at)
   `);
   const getByIdStmt = db.prepare('SELECT * FROM events WHERE id = ?');
   const listStmt = db.prepare(
@@ -40,6 +41,7 @@ export function createEventRepository(
     record(event) {
       const info = insertStmt.run({
         project,
+        channel_id: event.channelId ?? 'general',
         task_id: event.taskId,
         tool: event.tool,
         status: event.status,

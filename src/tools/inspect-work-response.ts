@@ -65,6 +65,7 @@ export function inspectWorkResponse(
         review_ready: result.state.reviewReady,
         open_questions: result.state.openQuestions,
         communications: result.state.communications,
+        channels: result.state.channels ?? [],
       },
     };
   }

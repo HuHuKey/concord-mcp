@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 
-import type { Repositories, TaskRecord, TaskStatus } from '../db/index.js';
+import type { ChannelRecord, Repositories, TaskRecord, TaskStatus } from '../db/index.js';
 import { effectiveEndpointCapabilities } from '../domain/delivery.js';
 import { detectOverlaps } from '../domain/overlap.js';
 import { endpointPromptable } from '../domain/delivery.js';
@@ -24,6 +24,7 @@ export interface ActiveEntry {
   branch: string;
   touches: string;
   parentTaskId: string | null;
+  channelId: string;
 }
 
 export interface OverlapPair {
@@ -69,6 +70,8 @@ export interface StatusView {
   staleClaims: StaleClaim[];
   /** Prompt addressability without exposing provider session handles. */
   communications: CommunicationEntry[];
+  /** Workspace channels (active by default, or all when includeArchived is set). */
+  channels?: ChannelRecord[] | undefined;
 }
 
 const ACTIVE_STATUSES = [
@@ -88,11 +91,30 @@ function touchesOf(task: TaskRecord): string {
   return unique.length > 0 ? unique.join(', ') : '-';
 }
 
-export function buildStatus(repos: Repositories, now: number = Date.now()): StatusView {
+export interface BuildStatusOptions {
+  channelId?: string | undefined;
+  includeArchived?: boolean | undefined;
+  excludeEphemeral?: boolean | undefined;
+}
+
+export function buildStatus(
+  repos: Repositories,
+  now: number = Date.now(),
+  options: BuildStatusOptions = {},
+): StatusView {
   // Status only renders active/review-ready tasks. Keep historical completed/closed
   // rows out of the hot path so long-lived workspaces do not pay to parse them.
-  const tasks = repos.tasks.listByStatuses(STATUS_VIEW_STATUSES);
-  const agents = repos.agents.list();
+  const allTasks = repos.tasks.listByStatuses(STATUS_VIEW_STATUSES);
+  const tasks =
+    options.channelId === undefined
+      ? allTasks
+      : allTasks.filter((task) => task.channelId === options.channelId);
+  const allAgents = repos.agents.list();
+  const agents =
+    options.channelId === undefined
+      ? allAgents
+      : allAgents.filter((agent) => agent.channelId === options.channelId);
+  const channels = repos.channels.list(options.includeArchived === true);
   const endpointsByAgent = new Map(
     repos.agentEndpoints.list().map((endpoint) => [endpoint.agentId, endpoint] as const),
   );
@@ -178,11 +200,16 @@ export function buildStatus(repos: Repositories, now: number = Date.now()): Stat
       branch: task.branch ?? '-',
       touches: touchesOf(task),
       parentTaskId: task.parentTaskId,
+      channelId: task.channelId,
     })),
     overlaps,
     reviewReady,
     openQuestions,
-    presence: buildRoster(agents, now),
+    presence: buildRoster(allAgents, now, undefined, {
+      channelId: options.channelId,
+      includeArchived: options.includeArchived,
+      excludeEphemeral: options.excludeEphemeral,
+    }),
     staleClaims: detectStaleClaims(active, agents, now, undefined, assignmentTimes),
     communications: agents.map((agent) => {
       const endpoint = endpointsByAgent.get(agent.agentId);
@@ -194,6 +221,7 @@ export function buildStatus(repos: Repositories, now: number = Date.now()): Stat
         awaitingUserSince: endpoint?.awaitingUserSince ?? null,
       };
     }),
+    channels,
   };
 }
 

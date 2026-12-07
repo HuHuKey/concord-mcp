@@ -104,6 +104,11 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
     : [];
 
   let task: TaskRecord;
+  const resolvedChannelId =
+    input.channel_id ??
+    existing?.channelId ??
+    (input.agent_id !== undefined ? repos.agents.get(input.agent_id)?.channelId : undefined) ??
+    'general';
   if (existing === undefined) {
     task = repos.tasks.create({
       taskId: input.task_id,
@@ -116,6 +121,7 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
       notes: input.notes ?? null,
       parentTaskId,
       agentId: input.agent_id ?? null,
+      channelId: resolvedChannelId,
     });
   } else if (scopeAdded.length > 0) {
     task = repos.tasks.updateScope(input.task_id, scope) ?? existing;
@@ -125,6 +131,7 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
 
   repos.events.record({
     taskId: input.task_id,
+    channelId: task.channelId,
     tool: 'claim_work',
     status: 'success',
     detail: overlaps.length > 0 ? `${String(overlaps.length)} overlap(s)` : null,

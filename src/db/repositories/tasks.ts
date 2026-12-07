@@ -22,6 +22,7 @@ export interface NewTask {
   status?: TaskStatus;
   assignedAgentId?: string | null;
   leaseExpiresAt?: string | null;
+  channelId?: string | undefined;
 }
 
 /** The declared surface of a claim, updated when an agent re-claims with an
@@ -65,12 +66,12 @@ export function createTaskRepository(
       project, task_id, title, owner, agent, branch, worktree,
       expected_files, modules, domains, risk_tags, notes, status,
       parent_task_id, agent_id, version, assigned_agent_id, lease_expires_at,
-      created_at, updated_at
+      channel_id, created_at, updated_at
     ) VALUES (
       @project, @task_id, @title, @owner, @agent, @branch, @worktree,
       @expected_files, @modules, @domains, @risk_tags, @notes, @status,
       @parent_task_id, @agent_id, @version, @assigned_agent_id, @lease_expires_at,
-      @created_at, @updated_at
+      @channel_id, @created_at, @updated_at
     )
   `);
   const getStmt = db.prepare('SELECT * FROM tasks WHERE project = ? AND task_id = ?');
@@ -132,6 +133,7 @@ export function createTaskRepository(
         version: 1,
         assigned_agent_id: task.assignedAgentId ?? null,
         lease_expires_at: task.leaseExpiresAt ?? null,
+        channel_id: task.channelId ?? 'general',
         created_at: now,
         updated_at: now,
       });

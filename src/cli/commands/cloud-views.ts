@@ -53,6 +53,10 @@ export async function runCloudWho(
           activityAt: null,
           summaryUpdatedAt: null,
           parentAgentId: null,
+          channelId: 'general',
+          isEphemeral: false,
+          archivedAt: null,
+          leftAt: null,
         },
         now,
       );

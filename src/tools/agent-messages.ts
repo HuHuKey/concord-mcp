@@ -35,6 +35,7 @@ export interface SendAgentMessageInput {
   toAgentId?: string | undefined;
   replyToMessageId?: string | undefined;
   taskId?: string | undefined;
+  channelId?: string | undefined;
   content: string;
   /** Omitted, a prompt expects an answer and a reply does not. */
   expectsReply?: boolean | undefined;
@@ -216,9 +217,16 @@ export function handleSendAgentMessage(
     message = replay;
     idempotentReplay = true;
   } else {
+    const resolvedChannelId =
+      input.channelId ??
+      task?.channelId ??
+      parent?.channelId ??
+      sender.channelId ??
+      'general';
     message = repos.agentMessages.create({
       messageId: randomUUID(),
       project: taskProject,
+      channelId: resolvedChannelId,
       taskId: contextualTaskId,
       senderAgentId: input.agentId,
       recipientAgentId,
@@ -226,6 +234,14 @@ export function handleSendAgentMessage(
       content: input.content,
       expectsReply,
       idempotencyKey: input.idempotencyKey,
+    });
+  }
+  // Sending a peer message makes the sender a real collaborator (not an ephemeral idle session).
+  if (sender.isEphemeral) {
+    repos.agents.upsert({
+      agentId: sender.agentId,
+      kind: sender.kind,
+      isEphemeral: false,
     });
   }
   // The sent row is the queue, even for a recipient with no live session:

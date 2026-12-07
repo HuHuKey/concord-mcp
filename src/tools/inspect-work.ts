@@ -90,5 +90,11 @@ export function handleInspectWork(
       ),
     };
   }
-  return { scope: 'workspace', state: handleGetWorkState(repos) };
+  return {
+    scope: 'workspace',
+    state: handleGetWorkState(repos, {
+      channelId: input.channel_id,
+      includeArchived: input.include_archived,
+    }),
+  };
 }

@@ -65,7 +65,8 @@ async function main(): Promise<void> {
     refuseOpen: () =>
       linkedMachine(process.env) === undefined ? undefined : LINKED_MACHINE_MESSAGE,
   });
-  if (identity !== undefined) {
+  const lazyJoin = process.env['CONCORD_LAZY_JOIN'] === '1';
+  if (identity !== undefined && !lazyJoin) {
     ensureAgentRegistered(workspaceManager.current().repos, identity, repoRoot);
   }
   const updateCheck = startBackgroundUpdateCheck(VERSION, process.env);
@@ -93,7 +94,7 @@ async function main(): Promise<void> {
     server.server.oninitialized = () => {
       joinClientRoot(server.server, workspaceManager)
         .then((joined) => {
-          if (joined !== undefined && identity !== undefined) {
+          if (joined !== undefined && identity !== undefined && !lazyJoin) {
             ensureAgentRegistered(workspaceManager.current().repos, identity, joined.repoRoot);
           }
         })

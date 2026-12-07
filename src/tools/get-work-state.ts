@@ -4,7 +4,7 @@ import {
   UnsubscribeRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { buildStatus, type StatusView } from '../artifacts/work-state-view.js';
+import { buildStatus, type BuildStatusOptions, type StatusView } from '../artifacts/work-state-view.js';
 import type { Repositories } from '../db/index.js';
 import {
   selectToolWorkspace,
@@ -20,8 +20,11 @@ export const WORK_STATE_URI = 'concord://work-state';
  * regeneration. Overlaps are recomputed live across all active tasks, so this
  * reflects claims made after any single agent's own `start_work` returned.
  */
-export function handleGetWorkState(repos: Repositories): StatusView {
-  return buildStatus(repos);
+export function handleGetWorkState(
+  repos: Repositories,
+  options: BuildStatusOptions = {},
+): StatusView {
+  return buildStatus(repos, Date.now(), options);
 }
 
 /**

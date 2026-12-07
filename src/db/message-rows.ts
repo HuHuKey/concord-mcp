@@ -48,6 +48,7 @@ export interface AgentMessageRecord {
   messageId: string;
   /** The project `taskId` belongs to; messages themselves span the store. */
   project: string;
+  channelId: string;
   taskId: string | null;
   senderAgentId: string;
   recipientAgentId: string;
@@ -79,6 +80,7 @@ export interface AgentMessageRecord {
 const agentMessageDbRowSchema = z.object({
   message_id: z.string(),
   project: z.string(),
+  channel_id: z.string().default('general'),
   task_id: z.string().nullable(),
   sender_agent_id: z.string(),
   recipient_agent_id: z.string(),
@@ -107,6 +109,7 @@ export function parseAgentMessageRow(raw: unknown): AgentMessageRecord {
   return {
     messageId: row.message_id,
     project: row.project,
+    channelId: row.channel_id,
     taskId: row.task_id,
     senderAgentId: row.sender_agent_id,
     recipientAgentId: row.recipient_agent_id,

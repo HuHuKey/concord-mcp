@@ -27,6 +27,7 @@ describe('renderEventsJsonl', () => {
       {
         id: 1,
         taskId: 'TASK-1',
+        channelId: 'general',
         tool: 'claim_work',
         status: 'success',
         detail: 'started',
@@ -35,6 +36,7 @@ describe('renderEventsJsonl', () => {
       {
         id: 2,
         taskId: null,
+        channelId: 'general',
         tool: 'handoff',
         status: 'error',
         detail: null,

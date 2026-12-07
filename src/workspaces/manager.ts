@@ -5,6 +5,7 @@ import {
   workspaceRootFromId,
 } from '../config/paths.js';
 import { openRepositories, type Repositories } from '../db/index.js';
+import { syncWorkspaceChannelsToDb } from './channels-config.js';
 import { resolveStore, type StoreLocation } from './store.js';
 
 export interface WorkspaceIdentity {
@@ -109,11 +110,15 @@ export class WorkspaceManager {
       const refusal = this.#refuseOpen();
       if (refusal !== undefined) throw new Error(refusal);
       const store = this.#resolveStore(repoRoot);
+      const repos = { ...this.#open(store.databasePath, store.project), checkoutRoot: repoRoot };
+      if (repos.channels !== undefined) {
+        syncWorkspaceChannelsToDb(store.concordPath, repos);
+      }
       context = {
         workspaceId,
         repoRoot,
         concordPath: store.concordPath,
-        repos: { ...this.#open(store.databasePath, store.project), checkoutRoot: repoRoot },
+        repos,
       };
       this.#contexts.set(workspaceId, context);
     }
@@ -167,6 +172,9 @@ export function routedRepositories(manager: WorkspaceManager): Repositories {
     },
     get tasks() {
       return manager.current().repos.tasks;
+    },
+    get channels() {
+      return manager.current().repos.channels;
     },
     get handoffs() {
       return manager.current().repos.handoffs;

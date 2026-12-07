@@ -18,6 +18,7 @@ export interface NewAgentMessage {
   messageId: string;
   /** The project `taskId` belongs to, when not this repository's (a reply's). */
   project?: string | undefined;
+  channelId?: string | undefined;
   taskId: string | null;
   senderAgentId: string;
   recipientAgentId: string;
@@ -132,10 +133,10 @@ export function createAgentMessageRepository(
 ): AgentMessageRepository {
   const insertStmt = db.prepare(`
     INSERT INTO agent_messages (
-      message_id, project, task_id, sender_agent_id, recipient_agent_id, reply_to_message_id,
+      message_id, project, channel_id, task_id, sender_agent_id, recipient_agent_id, reply_to_message_id,
       content, expects_reply, delivery_mode, status, idempotency_key, created_at, expires_at
     ) VALUES (
-      @message_id, @project, @task_id, @sender_agent_id, @recipient_agent_id, @reply_to_message_id,
+      @message_id, @project, @channel_id, @task_id, @sender_agent_id, @recipient_agent_id, @reply_to_message_id,
       @content, @expects_reply, 'steer', 'sent', @idempotency_key, @created_at, @expires_at
     )
   `);
@@ -418,6 +419,7 @@ export function createAgentMessageRepository(
       insertStmt.run({
         message_id: message.messageId,
         project: message.project ?? project,
+        channel_id: message.channelId ?? 'general',
         task_id: message.taskId,
         sender_agent_id: message.senderAgentId,
         recipient_agent_id: message.recipientAgentId,

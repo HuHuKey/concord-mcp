@@ -47,6 +47,9 @@ export interface PresenceEntry {
   activityAgeSeconds: number | null;
   summaryUpdatedAt: string | null;
   summaryAgeSeconds: number | null;
+  channelId: string;
+  isEphemeral: boolean;
+  parentAgentId: string | null;
 }
 
 /** Derive liveness from a `last_seen` ISO timestamp relative to `now` (ms since
@@ -98,6 +101,7 @@ export function presenceEntryOf(
   now: number,
   thresholds: PresenceThresholds = DEFAULT_PRESENCE_THRESHOLDS,
 ): PresenceEntry {
+  const archived = agent.archivedAt !== null || agent.leftAt !== null;
   return {
     agentId: agent.agentId,
     kind: agent.kind,
@@ -106,7 +110,7 @@ export function presenceEntryOf(
     summary: agent.summary,
     status: agent.status,
     executionStatus: agent.executionStatus,
-    liveness: deriveLiveness(agent.lastSeen, now, thresholds),
+    liveness: archived ? 'archived' : deriveLiveness(agent.lastSeen, now, thresholds),
     lastSeen: agent.lastSeen,
     ageSeconds: ageSecondsOf(agent.lastSeen, now),
     heartbeatAt: agent.heartbeatAt,
@@ -116,6 +120,9 @@ export function presenceEntryOf(
     activityAgeSeconds: optionalAgeSecondsOf(agent.activityAt, now),
     summaryUpdatedAt: agent.summaryUpdatedAt,
     summaryAgeSeconds: optionalAgeSecondsOf(agent.summaryUpdatedAt, now),
+    channelId: agent.channelId,
+    isEphemeral: agent.isEphemeral,
+    parentAgentId: agent.parentAgentId,
   };
 }
 
@@ -241,14 +248,26 @@ export function detectStaleClaims(
  * that other agents read before or while working. Archived agents are omitted
  * — they stay registered forever, they just no longer appear here.
  */
+export interface BuildRosterOptions {
+  channelId?: string | undefined;
+  includeArchived?: boolean | undefined;
+  excludeEphemeral?: boolean | undefined;
+}
+
 export function buildRoster(
   agents: readonly AgentRecord[],
   now: number,
   thresholds: PresenceThresholds = DEFAULT_PRESENCE_THRESHOLDS,
+  options: BuildRosterOptions = {},
 ): PresenceEntry[] {
   return agents
+    .filter((agent) => {
+      if (options.channelId !== undefined && agent.channelId !== options.channelId) return false;
+      if (options.excludeEphemeral === true && agent.isEphemeral) return false;
+      return true;
+    })
     .map((agent) => presenceEntryOf(agent, now, thresholds))
-    .filter((entry) => entry.liveness !== 'archived')
+    .filter((entry) => options.includeArchived === true || entry.liveness !== 'archived')
     .sort((a, b) => {
       const byLiveness = LIVENESS_ORDER[a.liveness] - LIVENESS_ORDER[b.liveness];
       if (byLiveness !== 0) {

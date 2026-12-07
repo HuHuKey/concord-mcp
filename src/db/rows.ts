@@ -129,6 +129,8 @@ export interface TaskRecord {
   assignedAgentId: string | null;
   /** Optional assignment/ownership lease deadline. */
   leaseExpiresAt: string | null;
+  /** Channel this task belongs to (defaults to `'general'`). */
+  channelId: string;
   createdAt: string;
   /** Latest successful, meaningful task write; independent of agent heartbeat. */
   updatedAt: string;
@@ -152,6 +154,7 @@ const taskDbRowSchema = z.object({
   version: z.number().int().positive(),
   assigned_agent_id: z.string().nullable(),
   lease_expires_at: z.string().nullable(),
+  channel_id: z.string().default('general'),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -176,6 +179,7 @@ export function parseTaskRow(raw: unknown): TaskRecord {
     version: row.version,
     assignedAgentId: row.assigned_agent_id,
     leaseExpiresAt: row.lease_expires_at,
+    channelId: row.channel_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -421,6 +425,7 @@ export function parseReviewRow(raw: unknown): ReviewRecord {
 export interface EventRecord {
   id: number;
   taskId: string | null;
+  channelId: string;
   tool: ToolName;
   status: EventStatus;
   detail: string | null;
@@ -430,6 +435,7 @@ export interface EventRecord {
 const eventDbRowSchema = z.object({
   id: z.number().int(),
   task_id: z.string().nullable(),
+  channel_id: z.string().default('general'),
   tool: toolNameSchema,
   status: eventStatusSchema,
   detail: z.string().nullable(),
@@ -441,6 +447,7 @@ export function parseEventRow(raw: unknown): EventRecord {
   return {
     id: row.id,
     taskId: row.task_id,
+    channelId: row.channel_id,
     tool: row.tool,
     status: row.status,
     detail: row.detail,
@@ -482,6 +489,10 @@ export interface AgentRecord {
   activityAt: string | null;
   summaryUpdatedAt: string | null;
   parentAgentId: string | null;
+  channelId: string;
+  isEphemeral: boolean;
+  archivedAt: string | null;
+  leftAt: string | null;
 }
 
 const agentDbRowSchema = z.object({
@@ -503,6 +514,10 @@ const agentDbRowSchema = z.object({
   activity_at: z.string().nullable(),
   summary_updated_at: z.string().nullable(),
   parent_agent_id: z.string().nullable(),
+  channel_id: z.string().default('general'),
+  is_ephemeral: z.union([z.literal(0), z.literal(1)]).default(0),
+  archived_at: z.string().nullable().default(null),
+  left_at: z.string().nullable().default(null),
 });
 
 export function parseAgentRow(raw: unknown): AgentRecord {
@@ -526,6 +541,52 @@ export function parseAgentRow(raw: unknown): AgentRecord {
     activityAt: row.activity_at,
     summaryUpdatedAt: row.summary_updated_at,
     parentAgentId: row.parent_agent_id,
+    channelId: row.channel_id,
+    isEphemeral: row.is_ephemeral === 1,
+    archivedAt: row.archived_at,
+    leftAt: row.left_at,
+  };
+}
+
+// --- channels --------------------------------------------------------------
+
+export const channelStatusValues = ['active', 'archived'] as const;
+export type ChannelStatus = (typeof channelStatusValues)[number];
+const channelStatusSchema = z.enum(channelStatusValues);
+
+export interface ChannelRecord {
+  project: string;
+  channelId: string;
+  name: string;
+  description: string | null;
+  branchHint: string | null;
+  status: ChannelStatus;
+  createdAt: string;
+  archivedAt: string | null;
+}
+
+const channelDbRowSchema = z.object({
+  project: z.string(),
+  channel_id: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  branch_hint: z.string().nullable(),
+  status: channelStatusSchema,
+  created_at: z.string(),
+  archived_at: z.string().nullable(),
+});
+
+export function parseChannelRow(raw: unknown): ChannelRecord {
+  const row = channelDbRowSchema.parse(raw);
+  return {
+    project: row.project,
+    channelId: row.channel_id,
+    name: row.name,
+    description: row.description,
+    branchHint: row.branch_hint,
+    status: row.status,
+    createdAt: row.created_at,
+    archivedAt: row.archived_at,
   };
 }
 

@@ -25,6 +25,9 @@ export type RegisterAgentInput = Pick<StartWorkInput, 'kind'> & {
   cwd?: string | null | undefined;
   pid?: number | null | undefined;
   status?: AgentStatus | undefined;
+  parent_agent_id?: string | null | undefined;
+  channel_id?: string | undefined;
+  is_ephemeral?: boolean | undefined;
 };
 
 export type ClaimWorkInput = Pick<
@@ -41,6 +44,7 @@ export type ClaimWorkInput = Pick<
   | 'domains'
   | 'risk_tags'
   | 'notes'
+  | 'channel_id'
 > & { agent?: string | undefined };
 
 export interface GetTaskContextInput {

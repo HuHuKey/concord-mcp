@@ -38,6 +38,10 @@ function agent(partial: Partial<AgentRecord> & { agentId: string }): AgentRecord
     activityAt: partial.activityAt ?? null,
     summaryUpdatedAt: partial.summaryUpdatedAt ?? null,
     parentAgentId: partial.parentAgentId ?? null,
+    channelId: partial.channelId ?? 'general',
+    isEphemeral: partial.isEphemeral ?? false,
+    archivedAt: partial.archivedAt ?? null,
+    leftAt: partial.leftAt ?? null,
   };
 }
 
@@ -189,6 +193,7 @@ function task(partial: Partial<TaskRecord> & { taskId: string }): TaskRecord {
     version: partial.version ?? 1,
     assignedAgentId: partial.assignedAgentId ?? null,
     leaseExpiresAt: partial.leaseExpiresAt ?? null,
+    channelId: partial.channelId ?? 'general',
     createdAt: partial.createdAt ?? partial.updatedAt ?? '2026-07-24T00:00:00.000Z',
     updatedAt: partial.updatedAt ?? '2026-07-24T00:00:00.000Z',
   };

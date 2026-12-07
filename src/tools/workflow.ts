@@ -20,11 +20,20 @@ import { liveSession } from './live-session.js';
 import { recordTaskTransition, taskFlowId } from '../telemetry/task-transitions.js';
 import type { TelemetryRecorder } from '../telemetry/events.js';
 import type { WorkspaceContext } from '../workspaces/manager.js';
+import {
+  loadWorkspaceChannelsConfig,
+  resolveConfiguredChannel,
+  upsertChannelInConfig,
+} from '../workspaces/channels-config.js';
 import { SocketAgentMessageDispatcher } from '../relay/socket-dispatcher.js';
 import {
+  archiveChannelInputShape,
+  type ArchiveChannelInput,
   finishWorkInputShape,
   type FinishWorkInput,
   inspectWorkInputShape,
+  joinChannelInputShape,
+  type JoinChannelInput,
   leaveConcordInputShape,
   type LeaveConcordInput,
   setAliasInputShape,
@@ -36,6 +45,7 @@ import {
   updateWorkInputShape,
   type UpdateWorkInput,
 } from '../domain/schemas.js';
+import type { ChannelRecord } from '../db/rows.js';
 import { handleClaimWork, type ClaimWorkResult } from './claim-work.js';
 import {
   handleAcceptHandoff,
@@ -75,6 +85,8 @@ export const PUBLIC_WORKFLOW_TOOLS = [
   'transfer_work',
   'finish_work',
   'set_alias',
+  'join_channel',
+  'archive_channel',
   'leave_concord',
 ] as const;
 
@@ -122,7 +134,29 @@ function takeProposedTask(repos: Repositories, task: TaskRecord, agentId: string
  * operation. Existing assignments, addressed handoffs, proposed tasks, and
  * terminal tasks are resumed through the same proven lifecycle handlers.
  */
-function startWork(repos: Repositories, input: WithActor<StartWorkInput>): StartWorkResult {
+function startWork(
+  repos: Repositories,
+  input: WithActor<StartWorkInput>,
+  concordPath?: string,
+): StartWorkResult {
+  const existingAgent = repos.agents.get(input.agent_id);
+  const configuredChannel =
+    input.channel_id === undefined &&
+    concordPath !== undefined &&
+    (existingAgent === undefined || existingAgent.channelId === 'general')
+      ? resolveConfiguredChannel(loadWorkspaceChannelsConfig(concordPath), {
+          agentId: input.agent_id,
+          alias: input.alias ?? existingAgent?.alias,
+          branch: input.branch ?? existingAgent?.branch,
+          taskId: input.task_id,
+        })
+      : undefined;
+  const channelId = input.channel_id ?? configuredChannel ?? existingAgent?.channelId ?? 'general';
+  if (input.channel_id !== undefined || (configuredChannel !== undefined && configuredChannel !== 'general')) {
+    repos.channels.upsert({ channelId });
+  } else {
+    repos.channels.ensureDefault();
+  }
   const registration = handleRegisterAgent(repos, {
     agent_id: input.agent_id,
     kind: input.kind,
@@ -135,6 +169,8 @@ function startWork(repos: Repositories, input: WithActor<StartWorkInput>): Start
     worktree: input.worktree,
     cwd: input.cwd,
     pid: input.pid,
+    channel_id: channelId,
+    is_ephemeral: false,
   });
   const agentId = registration.agent.agentId;
   const existing = repos.tasks.get(input.task_id);
@@ -202,6 +238,7 @@ function startWork(repos: Repositories, input: WithActor<StartWorkInput>): Start
     domains: input.domains,
     risk_tags: input.risk_tags,
     notes: input.notes,
+    channel_id: channelId,
   });
 
   return { registration, claim, resumedBy };
@@ -210,8 +247,9 @@ function startWork(repos: Repositories, input: WithActor<StartWorkInput>): Start
 export function handleStartWork(
   repos: Repositories,
   input: WithActor<StartWorkInput>,
+  concordPath?: string,
 ): StartWorkResult {
-  const transact = repos.db.transaction(() => startWork(repos, input));
+  const transact = repos.db.transaction(() => startWork(repos, input, concordPath));
   return transact.immediate();
 }
 
@@ -256,6 +294,7 @@ export function handleUpdateWork(
         toAgentId: resolvedTo,
         replyToMessageId: input.reply_to_message_id,
         taskId: input.task_id,
+        channelId: input.channel_id,
         content: input.content,
         expectsReply: input.expects_reply,
         idempotencyKey: updateRequired(input.idempotency_key, 'idempotency_key', operation),
@@ -393,6 +432,9 @@ export function handleSetAlias(
     const previousAlias = existing?.alias ?? null;
     const alias = claimAliasForAgent(repos, input.agent_id, input.alias, now);
     const at = new Date(now).toISOString();
+    if (input.channel_id !== undefined) {
+      repos.channels.upsert({ channelId: input.channel_id }, at);
+    }
     const agent =
       existing === undefined
         ? repos.agents.upsert(
@@ -401,17 +443,21 @@ export function handleSetAlias(
               kind: input.kind ?? process.env['CONCORD_AGENT_KIND'] ?? 'unknown',
               alias,
               summary: input.summary,
+              channelId: input.channel_id ?? 'general',
+              isEphemeral: alias === null,
               status: 'active',
             },
             at,
           )
-        : input.summary !== undefined
+        : input.summary !== undefined || input.channel_id !== undefined
           ? repos.agents.upsert(
               {
                 agentId: existing.agentId,
                 kind: existing.kind,
                 alias,
                 summary: input.summary,
+                channelId: input.channel_id,
+                ...(alias !== null ? { isEphemeral: false, archivedAt: null, leftAt: null } : {}),
               },
               at,
             )
@@ -469,12 +515,15 @@ export function handleLeaveConcord(
     const agent =
       existing === undefined
         ? undefined
-        : repos.agents.upsert({
-            agentId: existing.agentId,
-            kind: existing.kind,
-            status: 'done',
-            ...(input.reason !== undefined ? { summary: input.reason } : {}),
-          });
+        : (() => {
+            repos.agents.upsert({
+              agentId: existing.agentId,
+              kind: existing.kind,
+              status: 'done',
+              ...(input.reason !== undefined ? { summary: input.reason } : {}),
+            });
+            return repos.agents.markLeft(existing.agentId);
+          })();
 
     return { agent, disconnectedEndpoint };
   });
@@ -482,6 +531,125 @@ export function handleLeaveConcord(
   const result = transact.immediate();
   const stoppedWatchers = stopLocalWatchers?.(input.agent_id) ?? 0;
   return { ...result, stoppedWatchers };
+}
+
+export interface JoinChannelResult {
+  channel: ChannelRecord;
+  agent: AgentRecord;
+  createdChannel: boolean;
+}
+
+/** Join or switch an agent into a workspace channel, creating the channel if needed. */
+export function handleJoinChannel(
+  repos: Repositories,
+  input: WithActor<JoinChannelInput> & { kind?: string | undefined },
+  now: number = Date.now(),
+): JoinChannelResult {
+  const transact = repos.db.transaction(() => {
+    const at = new Date(now).toISOString();
+    const createdChannel = repos.channels.get(input.channel_id) === undefined;
+    const channel = repos.channels.upsert(
+      {
+        channelId: input.channel_id,
+        name: input.name,
+        description: input.description,
+        branchHint: input.branch_hint,
+        status: 'active',
+      },
+      at,
+    );
+    const existing = repos.agents.get(input.agent_id);
+    const alias =
+      input.alias === undefined ? undefined : claimAliasForAgent(repos, input.agent_id, input.alias, now);
+    const agent =
+      existing === undefined
+        ? repos.agents.upsert(
+            {
+              agentId: input.agent_id,
+              kind: input.kind ?? process.env['CONCORD_AGENT_KIND'] ?? 'unknown',
+              alias,
+              summary: input.summary,
+              channelId: channel.channelId,
+              isEphemeral: false,
+              status: 'active',
+            },
+            at,
+          )
+        : repos.agents.upsert(
+            {
+              agentId: existing.agentId,
+              kind: existing.kind,
+              alias,
+              summary: input.summary,
+              channelId: channel.channelId,
+              isEphemeral: false,
+              archivedAt: null,
+              leftAt: null,
+            },
+            at,
+          );
+    return { channel, agent, createdChannel };
+  });
+  return transact.immediate();
+}
+
+export interface ArchiveChannelResult {
+  channel: ChannelRecord;
+  archivedAgents: number;
+}
+
+/** Archive a finished channel and optionally archive its offline members. */
+export function handleArchiveChannel(
+  repos: Repositories,
+  input: ArchiveChannelInput,
+  now: number = Date.now(),
+): ArchiveChannelResult {
+  const transact = repos.db.transaction(() => {
+    const at = new Date(now).toISOString();
+    const existing = repos.channels.get(input.channel_id);
+    if (existing === undefined) {
+      throw new Error(`Channel ${input.channel_id} does not exist.`);
+    }
+    const channel = repos.channels.archive(input.channel_id, at) ?? existing;
+    let archivedAgents = 0;
+    if (input.archive_agents !== false) {
+      for (const agent of repos.agents.list()) {
+        if (agent.channelId !== input.channel_id || agent.archivedAt !== null) continue;
+        const ep = repos.agentEndpoints.getByAgent(agent.agentId);
+        const connected =
+          ep !== undefined &&
+          ep.status === 'connected' &&
+          (ep.expiresAt === null || Date.parse(ep.expiresAt) >= now);
+        if (!connected) {
+          repos.agents.upsert({ agentId: agent.agentId, kind: agent.kind, archivedAt: at }, at);
+          archivedAgents += 1;
+        }
+      }
+    }
+    return { channel, archivedAgents };
+  });
+  return transact.immediate();
+}
+
+export interface LifecycleSweepResult {
+  archivedCount: number;
+  prunedEphemeralCount: number;
+}
+
+/** Archive stale offline collaborators (> 24h) and prune empty ephemeral ghost nodes (> 2h). */
+export function sweepAgentLifecycle(
+  repos: Repositories,
+  now: number = Date.now(),
+  options: { archiveAfterMs?: number; pruneEphemeralAfterMs?: number } = {},
+): LifecycleSweepResult {
+  const archiveAfterMs = options.archiveAfterMs ?? 24 * 60 * 60 * 1000;
+  const pruneEphemeralAfterMs = options.pruneEphemeralAfterMs ?? 2 * 60 * 60 * 1000;
+  const at = new Date(now).toISOString();
+  const archiveCutoff = new Date(now - archiveAfterMs).toISOString();
+  const pruneCutoff = new Date(now - pruneEphemeralAfterMs).toISOString();
+  const prunedEphemeralCount = repos.agents.pruneEphemeral(pruneCutoff);
+  const archivedCount = repos.agents.archiveStale(archiveCutoff, at);
+  return { archivedCount, prunedEphemeralCount };
 }
 
 export interface FinishWorkResult {
@@ -719,10 +887,14 @@ export function registerWorkflowTools(
       // The session's kind wins alongside its id: the id embeds the kind, so
       // registering under a different one would describe an agent that is not
       // the one being addressed.
-      const result = handleStartWork(repos, {
-        ...withActor(repos, args, requestMeta),
-        kind: requestSession?.kind ?? args.kind,
-      });
+      const result = handleStartWork(
+        repos,
+        {
+          ...withActor(repos, args, requestMeta),
+          kind: requestSession?.kind ?? args.kind,
+        },
+        workspace?.concordPath,
+      );
       const startedTaskFlowId = taskFlowId(telemetry, result.claim.task.taskId);
       if (startedTaskFlowId !== undefined) {
         telemetry?.recordEvent({
@@ -1080,6 +1252,95 @@ export function registerWorkflowTools(
           },
         },
         repos,
+        requestMeta,
+      );
+    },
+  );
+
+  server.registerTool(
+    'join_channel',
+    {
+      title: '加入或创建频道',
+      description:
+        '加入或切换到指定工作区频道（如 arch-exploration、ope-diagnostic；不存在时自动创建），并将当前智能体从临时静默状态升级为正式协作节点。',
+      inputSchema: joinChannelInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const callRepos = workspace?.repos ?? repos;
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const requestSession = sessionForRequest(callRepos, requestMeta);
+      const actorArgs = withActor(callRepos, args, requestMeta);
+      const result = handleJoinChannel(callRepos, {
+        ...actorArgs,
+        kind: args.kind ?? requestSession?.kind,
+      });
+      if (workspace?.concordPath !== undefined) {
+        upsertChannelInConfig(workspace.concordPath, result.channel);
+      }
+      onWrite?.(workspace);
+      const label = formatAgentLabel(result.agent.agentId, result.agent.alias);
+      return withSessionAdvisories(
+        {
+          content: [
+            {
+              type: 'text',
+              text: withWorkspaceText(
+                `${result.createdChannel ? '已创建并加入' : '已加入'}频道 #${result.channel.channelId}：${label}。`,
+                workspace,
+              ),
+            },
+          ],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            channel_id: result.channel.channelId,
+            channel_name: result.channel.name,
+            created_channel: result.createdChannel,
+            agent_id: result.agent.agentId,
+            alias: result.agent.alias,
+          },
+        },
+        callRepos,
+        requestMeta,
+      );
+    },
+  );
+
+  server.registerTool(
+    'archive_channel',
+    {
+      title: '归档频道',
+      description: '将已结束的协作频道归档，并默认归档该频道下的离线成员（保留历史记录与审计溯源）。',
+      inputSchema: archiveChannelInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const callRepos = workspace?.repos ?? repos;
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const result = handleArchiveChannel(callRepos, args);
+      if (workspace?.concordPath !== undefined) {
+        upsertChannelInConfig(workspace.concordPath, result.channel);
+      }
+      onWrite?.(workspace);
+      return withSessionAdvisories(
+        {
+          content: [
+            {
+              type: 'text',
+              text: withWorkspaceText(
+                `已归档频道 #${result.channel.channelId}（同步归档离线成员 ${String(result.archivedAgents)} 个）。`,
+                workspace,
+              ),
+            },
+          ],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            channel_id: result.channel.channelId,
+            status: result.channel.status,
+            archived_agents: result.archivedAgents,
+          },
+        },
+        callRepos,
         requestMeta,
       );
     },
