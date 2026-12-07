@@ -1,0 +1,11 @@
+{
+  "name": "dsh-concord-hooks",
+  "version": "0.1.0",
+  "description": "Concord lifecycle hooks plugin for DeepSeek Harness (dsh)",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  }
+}
