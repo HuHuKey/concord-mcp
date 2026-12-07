@@ -98,9 +98,16 @@ function runMigrations(db: ConcordDatabase): void {
       if (current >= index + 1) {
         return;
       }
+      const beforeViolations = new Set(
+        foreignKeyViolationsSchema
+          .parse(db.pragma('foreign_key_check'))
+          .map((entry) => JSON.stringify(entry)),
+      );
       db.exec(migration);
-      const violations = foreignKeyViolationsSchema.parse(db.pragma('foreign_key_check'));
-      if (violations.length > 0) {
+      const newViolations = foreignKeyViolationsSchema
+        .parse(db.pragma('foreign_key_check'))
+        .filter((entry) => !beforeViolations.has(JSON.stringify(entry)));
+      if (newViolations.length > 0) {
         throw new Error(`Migration ${String(index + 1)} left foreign-key violations.`);
       }
       db.pragma(`user_version = ${String(index + 1)}`);
