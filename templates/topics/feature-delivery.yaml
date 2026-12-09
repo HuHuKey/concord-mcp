@@ -1,0 +1,27 @@
+id: feature-delivery
+task_prefix: FEAT-01
+title: 跨模块特性并行开发与独立审查
+goal: 在零文件重叠的前提下并行完成模块实现与自动化测试，并通过独立审查验收
+background: 适用于包含多个子模块改动、需要主控划定契约边界并由不同智能体分工协作的编码任务。
+context_refs:
+  - CLAUDE.md
+frozen_paths: []
+deliverable: 通过全部类型检查、Lint 与单元测试的代码提交及完整 review_ready 证据包
+modules:
+  - core
+  - cli
+risk_tags:
+  - multi-module
+slot_scopes:
+  worker_a:
+    expected_files:
+      - src/module-a/index.ts
+      - test/module-a/index.test.ts
+    modules:
+      - module-a
+  worker_b:
+    expected_files:
+      - src/module-b/index.ts
+      - test/module-b/index.test.ts
+    modules:
+      - module-b

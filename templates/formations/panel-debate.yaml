@@ -1,0 +1,53 @@
+id: panel-debate
+name: 正反攻防与主持收敛
+summary: 主笔提案、红队分级挑刺、可选实证核验查证事实，最后由主持在限定轮次内拍板定稿
+max_rounds: 2
+finish_outcome: complete
+slots:
+  moderator:
+    default_role: moderator
+    alias: 主持裁决
+    description: 控场推进议程并在收敛后统一广播定稿决议
+    is_coordinator: true
+  proposer:
+    default_role: proposer
+    alias: 方案主笔
+    description: 起草初版结构化方案并针对阻断性反例迭代修正
+  critic:
+    default_role: skeptic
+    alias: 红队挑刺
+    description: 审计隐含假设、边界漏洞与复杂度风险
+  verifier:
+    default_role: empiricist
+    alias: 实证核验
+    description: 查阅代码、数据或资源开销以核实双方论断
+    optional: true
+
+protocol:
+  convergence_rule: 所有 [BLOCKER] 级质疑被实证消除，或交锋达到 max_rounds 轮后由主持裁决统一拍板
+  phases:
+    - step: 1
+      actor: proposer
+      targets: [critic, moderator, verifier]
+      action: 阅读话题上下文后记录初版 decision，并通过 update_work(operation="prompt") 将方案发送给同伴评议。
+      expects_reply: true
+    - step: 2
+      actor: verifier
+      targets: [critic, proposer, moderator]
+      action: 核查仓库源码或资源约束，记录关键 finding 并向讨论各方同步客观核验数据。
+      expects_reply: false
+    - step: 3
+      actor: critic
+      targets: [proposer, moderator]
+      action: 基于方案与实证事实提出按 [BLOCKER] / [ADVISORY] 分级的审查质询。
+      expects_reply: true
+    - step: 4
+      actor: proposer
+      targets: [critic, moderator]
+      action: 针对 [BLOCKER] 给出修正版方案与证据回复；若仍有未决分歧交由主持裁决。
+      expects_reply: true
+    - step: 5
+      actor: moderator
+      targets: [all]
+      action: 汇总定稿决议、被否决备选原因及已知风险，向全体在线成员发送结项通知，随后各自 finish_work 并 leave_concord。
+      expects_reply: false

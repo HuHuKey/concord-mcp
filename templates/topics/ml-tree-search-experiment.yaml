@@ -1,0 +1,27 @@
+id: ml-tree-search-experiment
+task_prefix: SCIV2-01
+title: 渐进式实验树搜索与关键组件消融验证
+goal: 按 Stage 1-4 渐进树搜索完成基线校准、多分支假设实验探索与系统消融，所有采信节点均须通过原始日志与图表审计
+background: 适用于机器学习/强化学习多分支实验迭代（搭配 ai-scientist-v2 或 dual-review-multi-worker 拓扑）。
+context_refs:
+  - README.md
+frozen_paths:
+  - configs/frozen_baseline/
+deliverable: 经审计签发 [VERIFIED-NODE] 的最优实验节点、完整消融对比表与无误导可视化图表
+modules:
+  - experiments
+  - evaluation
+risk_tags:
+  - reproducibility
+  - seed-variance
+slot_scopes:
+  exp_worker_1:
+    expected_files:
+      - experiments/branch_1/
+    modules:
+      - branch-1
+  exp_worker_2:
+    expected_files:
+      - experiments/branch_2/
+    modules:
+      - branch-2

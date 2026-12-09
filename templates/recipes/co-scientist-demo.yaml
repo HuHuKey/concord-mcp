@@ -1,0 +1,25 @@
+id: co-scientist-demo
+name: Google AI Co-Scientist 六角色科研假设演化配方
+formation: co-scientist
+max_rounds: 2
+include_optional_slots: true
+topic_id: scientific-hypothesis-discovery
+bindings:
+  supervisor:
+    alias: 科研总控
+    acp: claude-code
+  generator:
+    alias: 假设生成
+    acp: codex
+  reflector:
+    alias: 反思审阅
+    acp: deepseek
+  ranker:
+    alias: 锦标赛排序
+    acp: qoder
+  evolver:
+    alias: 演化精炼
+    acp: codebuddy
+  meta_reviewer:
+    alias: 元审阅综述
+    acp: claude-code

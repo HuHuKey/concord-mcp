@@ -1,0 +1,58 @@
+id: hub-spoke
+name: 主控拆解与并行执行
+summary: 架构协调师划定接口契约与无重叠文件边界，多个实现槽位并行落地，最后由独立审查验收
+max_rounds: 3
+finish_outcome: review_ready
+slots:
+  lead:
+    default_role: architect
+    alias: 架构协调
+    description: 拆解接口契约与文件范围，协调跨模块依赖
+    is_coordinator: true
+  worker_a:
+    default_role: implementer
+    alias: 模块实现A
+    description: 负责第一组独立模块的代码与测试实现
+  worker_b:
+    default_role: implementer
+    alias: 模块实现B
+    description: 负责第二组独立模块的代码与测试实现
+  worker_c:
+    default_role: implementer
+    alias: 模块实现C
+    description: 可选第三组独立模块实现
+    optional: true
+  reviewer:
+    default_role: reviewer
+    alias: 独立审查
+    description: 在各实现槽位达到 review_ready 后执行只读集成验收
+    optional: true
+
+protocol:
+  convergence_rule: 所有活跃实现槽位均通过本地测试并置为 review_ready，且独立审查（若启用）无 [BLOCKER] 项
+  phases:
+    - step: 1
+      actor: lead
+      targets: [worker_a, worker_b, worker_c]
+      action: 核对各实现槽位 expected_files 无冲突，明确共享接口契约并发送开工指令。
+      expects_reply: true
+    - step: 2
+      actor: worker_a
+      targets: [lead, worker_b]
+      action: 在所属文件范围内完成实现与自测，遇到接口变更及时发消息对齐，完成后标记 review_ready。
+      expects_reply: false
+    - step: 3
+      actor: worker_b
+      targets: [lead, worker_a]
+      action: 在所属文件范围内完成实现与自测，完成后附完整测试证据标记 review_ready。
+      expects_reply: false
+    - step: 4
+      actor: reviewer
+      targets: [lead, worker_a, worker_b, worker_c]
+      action: 阅读各任务 review_ready 证据并独立复跑验证命令，反馈阻塞缺陷或确认验收通过。
+      expects_reply: false
+    - step: 5
+      actor: lead
+      targets: [all]
+      action: 确认集成闭环后发送收工广播，全体成员归档任务并调用 leave_concord。
+      expects_reply: false

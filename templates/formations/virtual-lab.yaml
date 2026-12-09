@@ -1,0 +1,59 @@
+id: virtual-lab
+name: Virtual Lab 跨学科课题组会组织
+summary: 复刻斯坦福 Virtual Lab 科研团队范式：首席科学家 PI 设定组会议程问题，多领域专家并行献策，常驻科学批评家高压质询，最后由 PI 合并定稿
+reference: 'Swanson et al. (Stanford Zou Lab, 2024/2025), "The Virtual Lab: AI Agents Design New SARS-CoV-2 Nanobodies with Experimental Validation"'
+max_rounds: 2
+finish_outcome: complete
+slots:
+  pi:
+    default_role: principal-investigator
+    alias: 首席科学家PI
+    description: 主持团队组会（Team Meeting）、设定议程问题并在吸收批评后主持合并定稿（Merge Meeting）
+    is_coordinator: true
+  critic:
+    default_role: skeptic
+    alias: 常驻科学批评家
+    description: 针对各学科专家方案的薄弱假设、跨学科接口断层与资源瓶颈持续施压质询
+  specialist_1:
+    default_role: proposer
+    alias: 学科专家1
+    description: 第一学科视角专家（可通过 --slot specialist_1=<role>:<alias> 指定具体领域别名）
+  specialist_2:
+    default_role: empiricist
+    alias: 学科专家2
+    description: 第二学科/实证视角专家（可通过 --slot specialist_2=<role>:<alias> 指定具体领域别名）
+
+dynamic_slots:
+  prefix: specialist_
+  default_role: proposer
+  alias_prefix: 学科专家
+  description: 可通过 --slot specialist_<id>=<role>:<领域名称> 动态招募第 3..N 位跨学科专家进入组会
+
+protocol:
+  convergence_rule: 全部组会议程问题均经过至少 1 轮跨学科提案与常驻科学批评家压力测试，并由 PI 合并输出无逻辑断层的执行管线
+  phases:
+    - step: 1
+      actor: pi
+      targets: [specialist_*, critic]
+      action: 发布本次组会的 2-4 个核心议程问题（Agenda Questions）与评估边界规则。
+      expects_reply: true
+    - step: 2
+      actor: specialist_*
+      targets: [pi, critic]
+      action: 从各自学科专长出发，针对议程问题给出定量化技术选型、理论依据与落地路径。
+      expects_reply: true
+    - step: 3
+      actor: critic
+      targets: [specialist_*, pi]
+      action: 审查各专家提案之间的接口断层与隐含脆弱假设，提出按 [BLOCKER] / [ADVISORY] 分级的尖锐反问。
+      expects_reply: true
+    - step: 4
+      actor: specialist_*
+      targets: [pi]
+      action: 根据批评家质询修正各自方案参数并提交最终专业建议。
+      expects_reply: false
+    - step: 5
+      actor: pi
+      targets: [all]
+      action: 主持合并决议（Merge Decision），逐条敲定议程问题答案与完整实施工作流，发送结项通知（expects_reply=false），全员归档下线。
+      expects_reply: false
