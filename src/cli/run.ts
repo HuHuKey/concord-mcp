@@ -104,6 +104,7 @@ const COMMANDS: ReadonlyMap<string, () => Promise<RegisterCommand>> = new Map<
   ],
   ['wake', async () => (await import('./commands/wake.js')).registerWakeCommand],
   ['cleanup', async () => (await import('./commands/cleanup.js')).registerCleanupCommand],
+  ['compose', async () => (await import('./commands/compose.js')).registerComposeCommand],
   ['handoff', async () => (await import('./commands/handoff.js')).registerHandoffCommand],
   [
     'work',

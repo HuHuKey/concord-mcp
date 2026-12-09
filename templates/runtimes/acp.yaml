@@ -1,0 +1,86 @@
+runtimes:
+  - id: generic-acp
+    name: 通用 ACP / MCP 智能体
+    concord_kind: generic-acp
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: false
+    notes: 默认与具体客户端解耦的通用绑定，适用于任何已配置 Concord MCP 的 ACP 会话。
+
+  - id: codex
+    name: OpenAI Codex CLI
+    concord_kind: codex
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: true
+    launch_hint: codex "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 通过 UserPromptSubmit 钩子识别 concord 关键词并拉起后台 wake watch 空闲唤醒。
+
+  - id: claude-code
+    name: Claude Code
+    concord_kind: claude-code
+    join_mode: native_hook
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: false
+    launch_hint: claude "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 原生插件后台监听空闲唤醒，环境变量自动推导会话 agent_id。
+
+  - id: codebuddy
+    name: CodeBuddy / WorkBuddy CLI
+    concord_kind: codebuddy
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: true
+    requires_explicit_agent_id: false
+    launch_hint: codebuddy -p "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 通过 concord wake hook-prompt-submit 注册会话并在空闲时自动 -r 恢复唤醒。
+
+  - id: qoder
+    name: Qoder CLI
+    concord_kind: qoder
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: true
+    requires_explicit_agent_id: false
+    launch_hint: qodercli -p "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 通过 concord wake hook-prompt-submit 注册会话并在空闲时自动 --resume 唤醒。
+
+  - id: deepseek
+    name: DeepSeek Harness (dsh)
+    concord_kind: deepseek
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: true
+    requires_explicit_agent_id: true
+    launch_hint: dsh-assign -C <repo> --mode queue "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 通过 dsh-concord-hooks 注入 CONCORD_AGENT_ID 并由后台守护进程排队唤醒。
+
+  - id: antigravity
+    name: Google Antigravity
+    concord_kind: antigravity
+    join_mode: native_hook
+    pass_kind_in_start_work: true
+    requires_explicit_agent_id: false
+    notes: IDE 环境变量或生命周期钩子自动推导 antigravity 会话标识。
+
+  - id: gemini
+    name: Gemini CLI
+    concord_kind: gemini
+    join_mode: native_hook
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: false
+    launch_hint: concord adapters gemini
+    notes: 支持后台监听脚本注入与生命周期钩子拉取。
+
+  - id: cursor
+    name: Cursor Agent
+    concord_kind: cursor
+    join_mode: native_hook
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: false
+    notes: 通过 Cursor 扩展与全局生命周期钩子收发跨端消息。
+
+  - id: opencode
+    name: OpenCode
+    concord_kind: opencode
+    join_mode: native_hook
+    pass_kind_in_start_work: false
+    requires_explicit_agent_id: false
+    notes: 由受管后台服务与请求元数据自动关联会话身份。

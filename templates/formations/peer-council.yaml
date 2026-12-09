@@ -1,0 +1,48 @@
+id: peer-council
+name: 多视角独立盲评与共识
+summary: 多位评审员先独立完成盲评留痕（禁止提前互看串供），随后交叉核对一轮并由主席汇总共识
+max_rounds: 2
+finish_outcome: complete
+slots:
+  chair:
+    default_role: moderator
+    alias: 评审主席
+    description: 收集各方独立盲评结论，组织一轮交叉对齐并输出共识报告
+    is_coordinator: true
+  reviewer_a:
+    default_role: skeptic
+    alias: 盲评专家A
+    description: 侧重假设严谨性、边界反例与风险审计
+  reviewer_b:
+    default_role: empiricist
+    alias: 盲评专家B
+    description: 侧重代码实证、资源开销与可复现性核查
+  reviewer_c:
+    default_role: reviewer
+    alias: 盲评专家C
+    description: 可选第三视角独立评审员
+    optional: true
+
+protocol:
+  convergence_rule: 全体盲评槽位提交独立 finding 且完成 1 轮分歧对齐后，由评审主席输出共识与保留分歧清单
+  phases:
+    - step: 1
+      actor: reviewer_a
+      targets: [chair]
+      action: 独立审阅目标材料（未提交前不与其他盲评专家私聊），记录 finding 并将初审意见发给评审主席。
+      expects_reply: false
+    - step: 2
+      actor: reviewer_b
+      targets: [chair]
+      action: 独立核查代码或实验证据，记录 finding 并将初审意见发给评审主席。
+      expects_reply: false
+    - step: 3
+      actor: chair
+      targets: [reviewer_a, reviewer_b, reviewer_c]
+      action: 汇总各方盲评交集与冲突点，仅就关键分歧发起 1 轮交叉核实。
+      expects_reply: true
+    - step: 4
+      actor: chair
+      targets: [all]
+      action: 记录最终共识决议与风险等级，发送结项通知（expects_reply=false），全员归档并下线。
+      expects_reply: false

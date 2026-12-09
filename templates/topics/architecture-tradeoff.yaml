@@ -1,0 +1,15 @@
+id: architecture-tradeoff
+task_prefix: ARCH-01
+title: 核心模块架构与算法权衡评估
+goal: 在不破坏现有主干接口契约的前提下，评估候选技术方案的收益、复杂度与回归风险，形成可执行决议
+background: 适用于重构选型、科研建模假设论证或新特性落地前的多智能体技术评审。
+context_refs:
+  - README.md
+  - CLAUDE.md
+frozen_paths:
+  - src/db/
+deliverable: 明确采纳方案、关键参数/接口边界、验证计划与已知风险列表
+modules:
+  - architecture
+risk_tags:
+  - design-review
