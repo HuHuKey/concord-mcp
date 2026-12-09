@@ -1,0 +1,14 @@
+id: scientific-hypothesis-discovery
+task_prefix: COSCI-01
+title: 原创科学假设生成、锦标赛筛选与最小证伪实验设计
+goal: 围绕当前研究瓶颈提出至少 3 条结构异质的候选假设，经同行反思与成对比较淘汰伪创新，演化出在现有算力预算内可直接开跑的优胜实验协议
+background: 适用于论文开题、模型性能进入平台期后的新机制探索（搭配 co-scientist 或 virtual-lab 拓扑）。
+context_refs:
+  - README.md
+frozen_paths: []
+deliverable: 终版 Research Overview（含晋级假设 H* 的数学/机制定义、对照基线、消融实验表与证伪判据）
+modules:
+  - research-hypothesis
+risk_tags:
+  - novelty-audit
+  - confounding-control

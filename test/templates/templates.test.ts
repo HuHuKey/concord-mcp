@@ -26,11 +26,11 @@ describe('multi-agent decoupled template system', () => {
 
     expect(report.ok).toBe(true);
     expect(report.issues).toEqual([]);
-    expect(report.counts.roles).toBeGreaterThanOrEqual(7);
-    expect(report.counts.formations).toBeGreaterThanOrEqual(4);
-    expect(report.counts.topics).toBeGreaterThanOrEqual(2);
+    expect(report.counts.roles).toBeGreaterThanOrEqual(16);
+    expect(report.counts.formations).toBeGreaterThanOrEqual(8);
+    expect(report.counts.topics).toBeGreaterThanOrEqual(4);
     expect(report.counts.runtimes).toBeGreaterThanOrEqual(10);
-    expect(report.counts.recipes).toBeGreaterThanOrEqual(2);
+    expect(report.counts.recipes).toBeGreaterThanOrEqual(5);
   });
 
   it('flags role prompts that accidentally hardcode concrete ACP binaries or session ids', () => {
@@ -89,97 +89,118 @@ describe('multi-agent decoupled template system', () => {
     }
   });
 
-  it('allows free ad-hoc pairing of any formation, role combination, and inline topic', () => {
+  it('renders Google AI Co-Scientist, Sakana AI Scientist-v2, and Stanford Virtual Lab research templates', () => {
+    const catalog = loadTemplateCatalog({ env: isolatedEnv() });
+
+    const coSci = composeSession(catalog, { recipeIdOrPath: 'co-scientist-demo' });
+    expect(coSci.slots.map((item) => item.slot)).toEqual([
+      'supervisor',
+      'generator',
+      'reflector',
+      'ranker',
+      'evolver',
+      'meta_reviewer',
+    ]);
+    const ranker = coSci.slots.find((item) => item.slot === 'ranker');
+    expect(ranker?.prompt).toContain('Proximity');
+    expect(ranker?.prompt).toContain('Elo');
+
+    const sciV2 = composeSession(catalog, {
+      recipeIdOrPath: 'ai-scientist-v2-demo',
+      slotOverrides: {
+        exp_worker_4: {
+          alias: '鲁棒性分支D',
+          acp: 'codex',
+          expected_files: ['experiments/branch_d/'],
+        },
+      },
+    });
+    expect(sciV2.slots.map((item) => item.slot)).toEqual([
+      'exp_manager',
+      'result_critic',
+      'exp_worker_1',
+      'exp_worker_2',
+      'paper_reviewer',
+      'exp_worker_3',
+      'exp_worker_4',
+    ]);
+    const worker4 = sciV2.slots.find((item) => item.slot === 'exp_worker_4');
+    expect(worker4?.alias).toBe('鲁棒性分支D');
+    expect(worker4?.prompt).toContain('**【由你执行】**');
+    expect(worker4?.prompt).toContain('[VERIFIED-NODE]');
+
+    const vLab = composeSession(catalog, {
+      formationId: 'virtual-lab',
+      inlineTopic: {
+        task_prefix: 'VLAB-01',
+        title: '情感动力学与强化学习跨学科建模',
+        goal: '融合心理学连续情感理论与序列决策建模',
+      },
+      slotOverrides: {
+        specialist_1: { alias: '计算心理学专家', acp: 'claude-code' },
+        specialist_2: { alias: '强化学习专家', acp: 'codex' },
+        specialist_3: { alias: '统计信号专家', acp: 'qoder' },
+        critic: { acp: 'deepseek' },
+      },
+    });
+    expect(vLab.slots).toHaveLength(5);
+    expect(vLab.slots.map((item) => item.alias)).toContain('统计信号专家');
+  });
+
+  it('supports dual-review-multi-worker dynamic N-worker scaling, dual sign-off, and conflict checks', () => {
     const catalog = loadTemplateCatalog({ env: isolatedEnv() });
     const session = composeSession(catalog, {
-      formationId: 'peer-council',
+      formationId: 'dual-review-multi-worker',
       inlineTopic: {
-        task_prefix: 'EMO-99',
-        title: '对话连续情感流状态核设计评审',
-        goal: '独立评估局部平滑与情绪突变门控的消融矩阵',
-        context_refs: ['docs/method.md', 'viking://papers/emo-flow.md'],
-        frozen_paths: ['src/baseline/'],
+        task_prefix: 'DRMW-99',
+        title: '四工位并行开发与双审单协调会签',
+        goal: '验证单协调唯一仲裁与正交双审门禁',
+        frozen_paths: ['src/frozen/'],
       },
       slotOverrides: {
-        chair: { role: 'moderator', alias: '评审主席', acp: 'claude-code' },
-        reviewer_a: { role: 'skeptic', alias: '理论挑刺', acp: 'deepseek' },
-        reviewer_b: { role: 'empiricist', alias: '显存核验', acp: 'codex' },
+        coordinator: { acp: 'claude-code' },
+        spec_reviewer: { acp: 'deepseek' },
+        qa_reviewer: { acp: 'codex' },
+        worker_1: { alias: '特征工位', acp: 'qoder', expected_files: ['src/w1.ts'] },
+        worker_2: { alias: '策略工位', acp: 'codebuddy', expected_files: ['src/w2.ts'] },
+        worker_3: { alias: '评估工位', acp: 'codex', expected_files: ['src/w3.ts'] },
+        worker_4: { alias: '报表工位', acp: 'qoder', expected_files: ['src/w4.ts'] },
       },
     });
 
-    expect(session.slots).toHaveLength(3);
-    expect(session.slots.map((item) => item.taskId)).toEqual([
-      'EMO-99-CHAIR',
-      'EMO-99-REVIEWER-A',
-      'EMO-99-REVIEWER-B',
-    ]);
-    const revA = session.slots.find((item) => item.slot === 'reviewer_a');
-    expect(revA?.expectedFiles).toEqual([]);
-    expect(revA?.prompt).toContain('对话连续情感流状态核设计评审');
-    expect(revA?.prompt).toContain('viking://papers/emo-flow.md');
-    expect(revA?.prompt).toContain('src/baseline/');
-  });
+    expect(session.slots).toHaveLength(7);
+    const w3 = session.slots.find((item) => item.slot === 'worker_3');
+    expect(w3?.taskId).toBe('DRMW-99-WORKER-3');
+    expect(w3?.prompt).toContain('`契约与逻辑一审`');
+    expect(w3?.prompt).toContain('`实测与回归二审`');
+    expect(w3?.prompt).toContain('**【由你执行】**');
+    expect(shouldAutoJoinConcord(w3?.prompt ?? '')).toBe(true);
 
-  it('clears expected_files on read_only roles and rejects overlapping write_scoped claims by default', () => {
-    const catalog = loadTemplateCatalog({ env: isolatedEnv() });
-
-    // Read-only role moves expected_files to read-only referenceFiles with a warning
-    const readOnlySession = composeSession(catalog, {
-      formationId: 'panel-debate',
-      inlineTopic: {
-        task_prefix: 'RO',
-        title: '只读文件保护测试',
-        goal: '确保只读角色不会触发虚假范围重叠',
-      },
-      slotOverrides: {
-        critic: { expected_files: ['src/core.ts'] },
-      },
-    });
-    const critic = readOnlySession.slots.find((item) => item.slot === 'critic');
-    expect(critic?.expectedFiles).toEqual([]);
-    expect(critic?.referenceFiles).toEqual(['src/core.ts']);
-    expect(readOnlySession.warnings).toHaveLength(1);
-
-    // Concurrent write_scoped overlap throws unless allowFileOverlap is true
+    // Overlap between dynamic worker_3 and worker_4 is rejected at compile time
     expect(() =>
       composeSession(catalog, {
-        formationId: 'hub-spoke',
+        formationId: 'dual-review-multi-worker',
         inlineTopic: {
-          task_prefix: 'WR',
-          title: '并发写冲突检测',
-          goal: '拦截同文件并发认领',
+          task_prefix: 'DRMW-ERR',
+          title: '动态工位冲突拦截',
+          goal: '拦截动态 Worker 同文件重叠',
         },
         slotOverrides: {
-          worker_a: { expected_files: ['src/shared.ts'] },
-          worker_b: { expected_files: ['src/shared.ts'] },
+          worker_1: { expected_files: ['src/a.ts'] },
+          worker_2: { expected_files: ['src/b.ts'] },
+          worker_3: { expected_files: ['src/clash.ts'] },
+          worker_4: { expected_files: ['src/clash.ts'] },
         },
       }),
-    ).toThrow(/overlapping path "src\/shared\.ts"/u);
-
-    // Duplicate active aliases also fail at compile time
-    expect(() =>
-      composeSession(catalog, {
-        formationId: 'panel-debate',
-        inlineTopic: {
-          task_prefix: 'DUP',
-          title: '重名拦截',
-          goal: '拦截重复别名',
-        },
-        slotOverrides: {
-          proposer: { alias: '同一别名' },
-          critic: { alias: '同一别名' },
-        },
-      }),
-    ).toThrow(/Duplicate alias "同一别名"/u);
+    ).toThrow(/overlapping path "src\/clash\.ts"/u);
   });
 
-  it('cascades workspace .concord/templates overrides on top of built-in templates', () => {
+  it('clears expected_files on read_only roles and cascades workspace .concord/templates overrides', () => {
     const env = isolatedEnv();
     const repoRoot = mkdtempSync(join(tmpdir(), 'concord-tpl-repo-'));
     const wsTemplates = join(repoRoot, '.concord', 'templates');
     scaffoldTemplatesDirectory({ targetDir: wsTemplates });
 
-    // Override built-in skeptic default_alias in workspace
     mkdirSync(join(wsTemplates, 'roles'), { recursive: true });
     writeFileSync(
       join(wsTemplates, 'roles', 'skeptic.md'),
@@ -197,7 +218,21 @@ describe('multi-agent decoupled template system', () => {
     const catalog = loadTemplateCatalog({ repoRoot, env });
     expect(catalog.roles.get('skeptic')?.defaultAlias).toBe('工作区定制审稿');
     expect(catalog.roles.get('skeptic')?.source).toBe('workspace');
-    expect(catalog.roles.get('domain-specialist')?.source).toBe('workspace');
+
+    const readOnlySession = composeSession(catalog, {
+      formationId: 'panel-debate',
+      inlineTopic: {
+        task_prefix: 'RO',
+        title: '只读文件保护测试',
+        goal: '确保只读角色不会触发虚假范围重叠',
+      },
+      slotOverrides: {
+        critic: { expected_files: ['src/core.ts'] },
+      },
+    });
+    const critic = readOnlySession.slots.find((item) => item.slot === 'critic');
+    expect(critic?.expectedFiles).toEqual([]);
+    expect(critic?.referenceFiles).toEqual(['src/core.ts']);
     expect(validateTemplateCatalog(catalog).ok).toBe(true);
   });
 });

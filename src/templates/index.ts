@@ -21,7 +21,9 @@ export {
 } from './scaffold.js';
 export {
   checkRoleDecoupling,
+  dynamicSlotWildcard,
   JOIN_MODES,
+  matchesDynamicSlot,
   parseRoleMarkdown,
   parseYamlWithSchema,
   RECORD_UPDATE_KINDS,
@@ -29,6 +31,7 @@ export {
   TEMPLATE_SOURCES,
   type AcpRuntimeEntry,
   type AcpRuntimeSpec,
+  type DynamicSlotTemplateSpec,
   type FormationPhaseSpec,
   type FormationSlotSpec,
   type FormationSpec,

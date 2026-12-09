@@ -1,0 +1,67 @@
+id: dual-review-multi-worker
+name: 双审单协调多 Worker 并行研发模式
+summary: 1 名总控协调统一拆单与唯一仲裁，N 名并行 Worker 隔离执行，配合“契约架构一审 + 实测回归二审”正交双审会签门禁，杜绝多头指挥与带病合入
+max_rounds: 3
+finish_outcome: review_ready
+slots:
+  coordinator:
+    default_role: architect
+    alias: 总控协调
+    description: 唯一任务派发与冲突仲裁中心；切分无重叠文件边界，汇总双审意见并下达统一返工或放行指令
+    is_coordinator: true
+  spec_reviewer:
+    default_role: skeptic
+    alias: 契约与逻辑一审
+    description: 第一审查关：专注架构边界、接口契约一致性、冻结禁区保护、算法逻辑严密性与信息泄漏排查
+  qa_reviewer:
+    default_role: reviewer
+    alias: 实测与回归二审
+    description: 第二审查关：专注独立复跑测试命令、边界异常用例、性能/显存预算核验与交接证据链真实性核查
+  worker_1:
+    default_role: implementer
+    alias: 执行工位1
+    description: 并行实现 Worker 1（认领独立 expected_files 或独立 git worktree）
+  worker_2:
+    default_role: implementer
+    alias: 执行工位2
+    description: 并行实现 Worker 2（认领独立 expected_files 或独立 git worktree）
+
+dynamic_slots:
+  prefix: worker_
+  default_role: implementer
+  alias_prefix: 执行工位
+  description: 支持通过 --slot worker_<id>=implementer:<中文别名> 或 --bind worker_<id>=<acp> 自由扩展至 3..N 个并行 Worker
+
+protocol:
+  convergence_rule: 所有活跃 Worker 均在零文件冲突下提交 review_ready 证据，同时取得“契约与逻辑一审”与“实测与回归二审”双绿灯会签（若两审意见冲突，统一由总控协调唯一裁决，Worker 不接受多头矛盾指令）
+  phases:
+    - step: 1
+      actor: coordinator
+      targets: [worker_*, spec_reviewer, qa_reviewer]
+      action: 发布全局接口契约、冻结禁区与各 Worker 互不重叠的 expected_files 切分表，向全体 Worker 下达唯一开工基线。
+      expects_reply: true
+    - step: 2
+      actor: worker_*
+      targets: [coordinator, spec_reviewer, qa_reviewer]
+      action: 严格在各自认领的文件/Worktree 范围内完成代码与测试并通过本地自检，记录 changed_files 与 tests_run 后提请双审。
+      expects_reply: true
+    - step: 3
+      actor: spec_reviewer
+      targets: [coordinator, worker_*]
+      action: 执行一审（架构边界、接口契约、逻辑严密性与冻结区审计），出具一审 [PASS] 或 [BLOCKER] 报告。
+      expects_reply: true
+    - step: 4
+      actor: qa_reviewer
+      targets: [coordinator, worker_*]
+      action: 执行二审（独立复跑测试命令、边界回归与证据链验真），出具二审 [PASS] 或 [BLOCKER] 报告。
+      expects_reply: true
+    - step: 5
+      actor: coordinator
+      targets: [worker_*]
+      action: 汇总双审结论——若一审与二审建议存在取舍冲突，由总控协调唯一裁决并向对应 Worker 下达合并后的返工指令（严禁双审直接各自拉扯 Worker 反复横跳）；若双审均 [PASS] 则进入终局收口。
+      expects_reply: true
+    - step: 6
+      actor: coordinator
+      targets: [all]
+      action: 确认全部活跃 Worker 均获双审会签通过后记录总结项 decision，广播收工通知（expects_reply=false），全员 finish_work 并 leave_concord。
+      expects_reply: false

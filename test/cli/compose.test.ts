@@ -64,12 +64,13 @@ describe('concord compose CLI', () => {
     });
   });
 
-  it('supports list, validate, render (--only-slot & --out-dir), and init subcommands', async () => {
+  it('supports list, validate, render (including research orgs & dynamic multi-worker), and init', async () => {
     const listed = await invokeCompose(['list', '--kind', 'formations']);
-    expect(listed.stdout).toContain('panel-debate');
-    expect(listed.stdout).toContain('hub-spoke');
-    expect(listed.stdout).toContain('relay-pipeline');
-    expect(listed.stdout).toContain('peer-council');
+    expect(listed.stdout).toContain('co-scientist');
+    expect(listed.stdout).toContain('ai-scientist-v2');
+    expect(listed.stdout).toContain('virtual-lab');
+    expect(listed.stdout).toContain('dual-review-multi-worker');
+    expect(listed.stdout).toContain('worker_*');
 
     const validated = await invokeCompose(['validate']);
     expect(validated.stdout).toContain('Templates OK');
@@ -77,25 +78,28 @@ describe('concord compose CLI', () => {
 
     const singlePrompt = await invokeCompose([
       'render',
-      'debate-demo',
-      '--topic-title',
-      '强化学习奖励函数整形研讨',
+      'dual-review-workers-demo',
+      '--slot',
+      'worker_4=implementer:监控层工位',
+      '--slot-files',
+      'worker_4=src/module-monitor/index.ts',
       '--bind',
-      'critic=qoder',
+      'worker_4=codex',
       '--only-slot',
-      'critic',
+      'worker_4',
     ]);
-    expect(singlePrompt.stdout).toContain('强化学习奖励函数整形研讨');
-    expect(singlePrompt.stdout).toContain('`alias`: `"红队挑刺"`');
+    expect(singlePrompt.stdout).toContain('`alias`: `"监控层工位"`');
+    expect(singlePrompt.stdout).toContain('`契约与逻辑一审`');
+    expect(singlePrompt.stdout).toContain('`实测与回归二审`');
     expect(singlePrompt.stdout).not.toContain('====================================');
 
     const outDir = mkdtempSync(join(tmpdir(), 'concord-compose-out-'));
-    await invokeCompose(['render', 'delivery-demo', '--out-dir', outDir]);
+    await invokeCompose(['render', 'co-scientist-demo', '--out-dir', outDir]);
     expect(existsSync(join(outDir, 'manifest.json'))).toBe(true);
-    expect(existsSync(join(outDir, '01-lead.md'))).toBe(true);
-    expect(existsSync(join(outDir, '02-worker_a.md'))).toBe(true);
+    expect(existsSync(join(outDir, '01-supervisor.md'))).toBe(true);
+    expect(existsSync(join(outDir, '04-ranker.md'))).toBe(true);
     const manifestText = readFileSync(join(outDir, 'manifest.json'), 'utf8');
-    expect(manifestText).toContain('"formationId": "hub-spoke"');
+    expect(manifestText).toContain('"formationId": "co-scientist"');
 
     const initDir = mkdtempSync(join(tmpdir(), 'concord-compose-init-'));
     const initRes = await invokeCompose(['init', '--dir', initDir]);

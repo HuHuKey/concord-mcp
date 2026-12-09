@@ -71,6 +71,22 @@ export const formationSlotSchema = z.object({
 
 export type FormationSlotSpec = z.infer<typeof formationSlotSchema>;
 
+export const dynamicSlotTemplateSchema = z.object({
+  prefix: z
+    .string()
+    .trim()
+    .min(2)
+    .max(32)
+    .regex(/^[a-z][a-z0-9_]*_$/u, {
+      error: 'dynamic_slots.prefix must start with a lowercase letter and end with "_".',
+    }),
+  default_role: templateIdSchema,
+  alias_prefix: z.string().trim().min(1).max(48),
+  description: nonEmptyLineSchema.optional(),
+});
+
+export type DynamicSlotTemplateSpec = z.infer<typeof dynamicSlotTemplateSchema>;
+
 export const formationPhaseSchema = z.object({
   step: z.number().int().positive(),
   actor: z.string().trim().min(1),
@@ -85,9 +101,11 @@ export const formationSchema = z.object({
   id: templateIdSchema,
   name: nonEmptyLineSchema,
   summary: nonEmptyLineSchema,
+  reference: nonEmptyLineSchema.optional(),
   max_rounds: z.number().int().min(1).max(20).default(2),
   finish_outcome: z.enum(['review_ready', 'complete']).default('complete'),
   slots: z.record(z.string().trim().min(1), formationSlotSchema),
+  dynamic_slots: dynamicSlotTemplateSchema.optional(),
   protocol: z.object({
     convergence_rule: nonEmptyLineSchema,
     phases: z.array(formationPhaseSchema).min(1),
@@ -202,6 +220,21 @@ export interface RecipeTemplate {
   readonly spec: RecipeSpec;
   readonly source: TemplateSource;
   readonly filePath: string;
+}
+
+/** Check whether `slotName` is valid as a dynamic worker slot under `formation`. */
+export function matchesDynamicSlot(slotName: string, formation: FormationSpec): boolean {
+  const dyn = formation.dynamic_slots;
+  if (dyn === undefined || !slotName.startsWith(dyn.prefix)) {
+    return false;
+  }
+  const suffix = slotName.slice(dyn.prefix.length);
+  return /^[a-z0-9][a-z0-9_-]*$/u.test(suffix);
+}
+
+/** Return the wildcard token (e.g. `worker_*`) for a formation's dynamic slots, if configured. */
+export function dynamicSlotWildcard(formation: FormationSpec): string | undefined {
+  return formation.dynamic_slots === undefined ? undefined : `${formation.dynamic_slots.prefix}*`;
 }
 
 /** Parse YAML text and validate it against a Zod schema with no type assertions. */

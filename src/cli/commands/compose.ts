@@ -104,7 +104,9 @@ function formatCatalogText(catalog: TemplateCatalog, kindFilter: string): string
 
   if (showAll || kindFilter === 'formations') {
     const rows = [...catalog.formations.values()].map((entry) => {
-      const slots = Object.keys(entry.spec.slots).join(', ');
+      const dyn =
+        entry.spec.dynamic_slots === undefined ? '' : `, ${entry.spec.dynamic_slots.prefix}*`;
+      const slots = `${Object.keys(entry.spec.slots).join(', ')}${dyn}`;
       return `  ${entry.spec.id.padEnd(18)} ${entry.spec.name} (slots: ${slots}; max_rounds=${String(entry.spec.max_rounds)}) [${entry.source}]`;
     });
     sections.push(`Formations (${String(rows.length)}):\n${rows.join('\n') || '  (none)'}`);

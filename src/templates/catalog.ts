@@ -6,7 +6,9 @@ import { concordDir, userHome } from '../config/paths.js';
 import {
   acpRuntimeCatalogFileSchema,
   checkRoleDecoupling,
+  dynamicSlotWildcard,
   formationSchema,
+  matchesDynamicSlot,
   parseRoleMarkdown,
   parseYamlWithSchema,
   recipeSchema,
@@ -206,6 +208,17 @@ export function validateTemplateCatalog(catalog: TemplateCatalog): CatalogValida
 
   for (const formation of catalog.formations.values()) {
     const slotNames = new Set(Object.keys(formation.spec.slots));
+    const wildcard = dynamicSlotWildcard(formation.spec);
+
+    if (
+      formation.spec.dynamic_slots !== undefined &&
+      !catalog.roles.has(formation.spec.dynamic_slots.default_role)
+    ) {
+      issues.push(
+        `Formation "${formation.spec.id}" dynamic_slots references missing default_role "${formation.spec.dynamic_slots.default_role}".`,
+      );
+    }
+
     for (const [slotName, slot] of Object.entries(formation.spec.slots)) {
       if (!catalog.roles.has(slot.default_role)) {
         issues.push(
@@ -214,13 +227,19 @@ export function validateTemplateCatalog(catalog: TemplateCatalog): CatalogValida
       }
     }
     for (const phase of formation.spec.protocol.phases) {
-      if (!slotNames.has(phase.actor)) {
+      const validActor =
+        slotNames.has(phase.actor) || (wildcard !== undefined && phase.actor === wildcard);
+      if (!validActor) {
         issues.push(
           `Formation "${formation.spec.id}" phase ${String(phase.step)} references unknown actor slot "${phase.actor}".`,
         );
       }
       for (const target of phase.targets) {
-        if (target !== 'all' && !slotNames.has(target)) {
+        const validTarget =
+          target === 'all' ||
+          slotNames.has(target) ||
+          (wildcard !== undefined && target === wildcard);
+        if (!validTarget) {
           issues.push(
             `Formation "${formation.spec.id}" phase ${String(phase.step)} references unknown target slot "${target}".`,
           );
@@ -243,7 +262,10 @@ export function validateTemplateCatalog(catalog: TemplateCatalog): CatalogValida
       );
     }
     for (const [slotName, binding] of Object.entries(recipe.spec.bindings)) {
-      if (formation.spec.slots[slotName] === undefined) {
+      const isKnownSlot =
+        formation.spec.slots[slotName] !== undefined ||
+        matchesDynamicSlot(slotName, formation.spec);
+      if (!isKnownSlot) {
         issues.push(
           `Recipe "${recipe.spec.id}" binds unknown slot "${slotName}" for formation "${formation.spec.id}".`,
         );

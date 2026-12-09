@@ -1,0 +1,72 @@
+id: co-scientist
+name: AI Co-Scientist 假设锦标赛与演化组织
+summary: 复刻 Google AI Co-Scientist 科学发现工作流：假设生成 → 同行反思审阅 → 相似度去重与 Elo 锦标赛排序 → 头部假设演化精炼 → 元审阅综述定稿
+reference: 'Gottweis et al. (Google Research / DeepMind, 2025), "Towards an AI co-scientist", arXiv:2502.18864'
+max_rounds: 2
+finish_outcome: complete
+slots:
+  supervisor:
+    default_role: moderator
+    alias: 科研总控
+    description: 拆解研究目标与约束预算，调度锦标赛演化循环并在收敛后拍板
+    is_coordinator: true
+  generator:
+    default_role: hypothesis-generator
+    alias: 假设生成
+    description: 梳理观察缺口，生成多组结构异质且可证伪的候选科学假设 H1..Hk
+  reflector:
+    default_role: reflection-reviewer
+    alias: 反思审阅
+    description: 对各候选假设的理论自洽性、新颖性、解释力与潜在混杂因子进行独立审阅
+  ranker:
+    default_role: tournament-ranker
+    alias: 锦标赛排序
+    description: 执行邻近度聚类去重（Proximity）与成对科学辩论 Elo 排名（Ranking）
+  evolver:
+    default_role: evolution-refiner
+    alias: 演化精炼
+    description: 吸收反思意见与互补机制，对胜出 Top 假设去芜存菁并生成精确实验协议 H*
+  meta_reviewer:
+    default_role: meta-reviewer
+    alias: 元审阅综述
+    description: 可选全局元审阅槽位，归纳共性失效模式并合成终版 Research Overview
+    optional: true
+
+protocol:
+  convergence_rule: 头部候选假设完成至少 1 轮“反思审阅 → 锦标赛淘汰去重 → 演化精炼”且消除全部 [BLOCKER] 理论漏洞，由元审阅综述或科研总控输出终版实验路线图
+  phases:
+    - step: 1
+      actor: supervisor
+      targets: [generator, reflector, ranker, evolver, meta_reviewer]
+      action: 明确研究目标、已有基线现象与硬件/数据硬约束，宣布开启第 1 轮假设生成。
+      expects_reply: true
+    - step: 2
+      actor: generator
+      targets: [reflector, ranker, supervisor]
+      action: 产出 2-4 个结构异质的候选假设（含机制、前提与最小证伪设计），记录 decision 并提交评议。
+      expects_reply: true
+    - step: 3
+      actor: reflector
+      targets: [ranker, evolver, generator, supervisor]
+      action: 逐条审查候选假设的正确性、实质新颖度与混杂因子风险，输出带 [BLOCKER]/[ADVISORY] 的反思报告。
+      expects_reply: true
+    - step: 4
+      actor: ranker
+      targets: [evolver, supervisor, meta_reviewer]
+      action: 归并同质化提案，开展成对科学辩论并公布 Elo 优先级榜单与可吸收的互补子机制。
+      expects_reply: true
+    - step: 5
+      actor: evolver
+      targets: [reflector, meta_reviewer, supervisor]
+      action: 对榜首假设实施缺陷修补与奥卡姆剃刀化简，输出可直接落地的演化方案 H* 与消融实验矩阵。
+      expects_reply: true
+    - step: 6
+      actor: meta_reviewer
+      targets: [supervisor]
+      action: 归纳全流程共性盲区，合成面向人类研究者的结构化 Research Overview。
+      expects_reply: false
+    - step: 7
+      actor: supervisor
+      targets: [all]
+      action: 审定终版研究综述与实验协议并记录最终 decision，发送结项广播（expects_reply=false），全员 finish_work 并 leave_concord。
+      expects_reply: false

@@ -1,12 +1,15 @@
 import type { TemplateCatalog } from './catalog.js';
 import { resolveRecipe, resolveTopic } from './catalog.js';
-import type {
-  AcpRuntimeSpec,
-  FormationSpec,
-  RecipeSlotBinding,
-  RoleAccessMode,
-  RoleTemplate,
-  TopicSpec,
+import {
+  dynamicSlotWildcard,
+  matchesDynamicSlot,
+  type AcpRuntimeSpec,
+  type FormationSlotSpec,
+  type FormationSpec,
+  type RecipeSlotBinding,
+  type RoleAccessMode,
+  type RoleTemplate,
+  type TopicSpec,
 } from './schemas.js';
 
 export interface ComposeRequest {
@@ -161,6 +164,85 @@ interface ResolvedSlotDraft {
   readonly notes?: string | undefined;
 }
 
+function resolveEffectiveSlotEntries(
+  formation: FormationSpec,
+  bindingKeys: ReadonlySet<string>,
+): [string, FormationSlotSpec][] {
+  const entries: [string, FormationSlotSpec][] = Object.entries(formation.slots);
+  const dyn = formation.dynamic_slots;
+  if (dyn === undefined) {
+    return entries;
+  }
+  const extraKeys = [...bindingKeys]
+    .filter((key) => formation.slots[key] === undefined && matchesDynamicSlot(key, formation))
+    .sort((left, right) => left.localeCompare(right));
+  for (const key of extraKeys) {
+    const suffix = key.slice(dyn.prefix.length).toUpperCase();
+    entries.push([
+      key,
+      {
+        default_role: dyn.default_role,
+        alias: `${dyn.alias_prefix}${suffix}`,
+        ...(dyn.description === undefined ? {} : { description: dyn.description }),
+        is_coordinator: false,
+        optional: false,
+      },
+    ]);
+  }
+  return entries;
+}
+
+function renderPhaseLines(
+  draft: ResolvedSlotDraft,
+  allDrafts: readonly ResolvedSlotDraft[],
+  formation: FormationSpec,
+): string[] {
+  const aliasBySlot = new Map(allDrafts.map((peer) => [peer.slot, peer.alias]));
+  const activeSlots = new Set(allDrafts.map((peer) => peer.slot));
+  const wildcard = dynamicSlotWildcard(formation);
+  const dynPrefix = formation.dynamic_slots?.prefix;
+  const dynamicPeers =
+    dynPrefix === undefined ? [] : allDrafts.filter((peer) => peer.slot.startsWith(dynPrefix));
+
+  const lines: string[] = [];
+  for (const phase of formation.protocol.phases) {
+    const isWildcardActor = wildcard !== undefined && phase.actor === wildcard;
+    if (isWildcardActor) {
+      if (dynamicPeers.length === 0) continue;
+    } else if (!activeSlots.has(phase.actor)) {
+      continue;
+    }
+
+    const actorMatchesSelf = isWildcardActor
+      ? dynPrefix !== undefined && draft.slot.startsWith(dynPrefix)
+      : phase.actor === draft.slot;
+    const prefix = actorMatchesSelf ? '**【由你执行】** ' : '';
+    const actorLabel = isWildcardActor
+      ? dynamicPeers.map((peer) => `\`${peer.alias}\``).join(' / ')
+      : `\`${aliasBySlot.get(phase.actor) ?? phase.actor}\``;
+
+    const targetLabels: string[] = [];
+    for (const target of phase.targets) {
+      if (target === 'all') {
+        targetLabels.push('全体在线成员');
+      } else if (wildcard !== undefined && target === wildcard) {
+        for (const peer of dynamicPeers) {
+          targetLabels.push(`\`${peer.alias}\``);
+        }
+      } else if (activeSlots.has(target)) {
+        targetLabels.push(`\`${aliasBySlot.get(target) ?? target}\``);
+      }
+    }
+
+    const targetText = targetLabels.length === 0 ? '' : `（目标：${targetLabels.join('、')}）`;
+    const replyHint = phase.expects_reply === false ? ' [发送时务必设 `expects_reply: false`]' : '';
+    lines.push(
+      `${String(phase.step)}. ${prefix}${actorLabel}${targetText}：${phase.action}${replyHint}`,
+    );
+  }
+  return lines;
+}
+
 function renderSingleSlotPrompt(
   draft: ResolvedSlotDraft,
   allDrafts: readonly ResolvedSlotDraft[],
@@ -201,28 +283,7 @@ function renderSingleSlotPrompt(
     return `- \`${peer.alias}\`${selfTag}：槽位 \`${peer.slot}\` | 角色 \`${peer.role.name}\` | 任务 \`${peer.taskId}\` | ${modeTag}${coordTag}`;
   });
 
-  const aliasBySlot = new Map(allDrafts.map((peer) => [peer.slot, peer.alias]));
-  const activeSlots = new Set(allDrafts.map((peer) => peer.slot));
-  const phaseLines = formation.protocol.phases
-    .filter((phase) => activeSlots.has(phase.actor))
-    .map((phase) => {
-      const actorAlias = aliasBySlot.get(phase.actor) ?? phase.actor;
-      const prefix = phase.actor === draft.slot ? `**【由你执行】** ` : '';
-      const activeTargets = phase.targets.filter(
-        (target) => target === 'all' || activeSlots.has(target),
-      );
-      const targetText =
-        activeTargets.length === 0
-          ? ''
-          : `（目标：${activeTargets
-              .map((target) =>
-                target === 'all' ? '全体在线成员' : `\`${aliasBySlot.get(target) ?? target}\``,
-              )
-              .join('、')}）`;
-      const replyHint =
-        phase.expects_reply === false ? ' [发送时务必设 `expects_reply: false`]' : '';
-      return `${String(phase.step)}. ${prefix}\`${actorAlias}\`${targetText}：${phase.action}${replyHint}`;
-    });
+  const phaseLines = renderPhaseLines(draft, allDrafts, formation);
 
   const topicLines: string[] = [`- **议题标题**：${topic.title}`, `- **核心目标**：${topic.goal}`];
   if (topic.background !== undefined) {
@@ -312,8 +373,11 @@ export function composeSession(catalog: TemplateCatalog, request: ComposeRequest
     ...Object.keys(request.slotOverrides ?? {}),
   ]);
   for (const key of allBindingKeys) {
-    if (formation.slots[key] === undefined) {
-      const validSlots = Object.keys(formation.slots).join(', ');
+    const isKnown = formation.slots[key] !== undefined || matchesDynamicSlot(key, formation);
+    if (!isKnown) {
+      const dynHint =
+        formation.dynamic_slots === undefined ? '' : `, ${formation.dynamic_slots.prefix}<id>`;
+      const validSlots = `${Object.keys(formation.slots).join(', ')}${dynHint}`;
       throw new Error(
         `Slot "${key}" does not exist in formation "${formation.id}" (valid slots: ${validSlots}).`,
       );
@@ -333,7 +397,12 @@ export function composeSession(catalog: TemplateCatalog, request: ComposeRequest
   const usedAliases = new Map<string, string>();
   const warnings: string[] = [];
 
-  for (const [slotName, slotSpec] of Object.entries(formation.slots)) {
+  const effectiveSlots = resolveEffectiveSlotEntries(
+    formation,
+    new Set([...allBindingKeys, ...Object.keys(topic.slot_scopes)]),
+  );
+
+  for (const [slotName, slotSpec] of effectiveSlots) {
     const merged = mergeSlotBinding(recipe?.bindings[slotName], request.slotOverrides?.[slotName]);
     const explicitlyBound =
       recipe?.bindings[slotName] !== undefined || request.slotOverrides?.[slotName] !== undefined;
