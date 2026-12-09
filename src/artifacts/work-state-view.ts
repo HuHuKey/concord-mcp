@@ -24,6 +24,8 @@ export interface ActiveEntry {
   branch: string;
   touches: string;
   parentTaskId: string | null;
+  collaborators: string[];
+  openContributions: number;
 }
 
 export interface OverlapPair {
@@ -166,6 +168,21 @@ export function buildStatus(repos: Repositories, now: number = Date.now()): Stat
       }),
   );
 
+  const activeTaskIds = active.map((task) => task.taskId);
+  const collaboratorsByTask = new Map<string, string[]>();
+  for (const collab of repos.collaborations.listCollaboratorsForTasks(activeTaskIds)) {
+    const list = collaboratorsByTask.get(collab.taskId) ?? [];
+    list.push(collab.agentId);
+    collaboratorsByTask.set(collab.taskId, list);
+  }
+  const openContributionsByTask = new Map<string, number>();
+  for (const contribution of repos.collaborations.listOpenContributionsForTasks(activeTaskIds)) {
+    openContributionsByTask.set(
+      contribution.taskId,
+      (openContributionsByTask.get(contribution.taskId) ?? 0) + 1,
+    );
+  }
+
   return {
     active: active.map((task) => ({
       taskId: task.taskId,
@@ -178,6 +195,8 @@ export function buildStatus(repos: Repositories, now: number = Date.now()): Stat
       branch: task.branch ?? '-',
       touches: touchesOf(task),
       parentTaskId: task.parentTaskId,
+      collaborators: collaboratorsByTask.get(task.taskId) ?? [],
+      openContributions: openContributionsByTask.get(task.taskId) ?? 0,
     })),
     overlaps,
     reviewReady,

@@ -11,6 +11,7 @@ export const CONCORD_SERVER_INSTRUCTIONS = `Concord 通过六个核心工作流�
 - 使用 inspect_work 查看工作区状态、任务详情、智能体收发件箱或消息线程，也可传 query 搜索历史消息、发现与交接记录。
 - 使用 update_work 记录中文进度/决策，或向同一工作区的其他智能体发送实时中文消息/回复（即使对方正忙也可送达）。
 - 使用 transfer_work 执行任务指派（assign）、接收（accept）、拒绝（decline）、释放（release）、改派（reassign）、附带证据的会话交接（offer，what_changed/next_steps/decisions 等统一使用中文）与重开（reopen）。
+- 多人协作同一任务时，使用 collaborate_work 执行类 GitHub PR 流程：加入协作（join）、提交变更提案 PR（propose）、推送修订（update_proposal）、评审（review：approve/request_changes/comment）、由任务负责人或 maintainer 合并（merge）或关闭提案（close_proposal）。
 - 结束阶段或提交评审前调用 finish_work，使用中文写清变更摘要（what_changed）、修改文件、测试记录、假设、决策、风险与后续步骤。
 - 完成全部委派工作准备离场时，可调用 leave_concord 优雅下线（立即断开在线状态并停止后台唤醒监听；若仍有未交接任务会先提醒）。
 - 在 OpenClaw 中，写入类工具需传 \`agent_id: "openclaw:<id>"\`，\`start_work\` 需传 \`kind: "openclaw"\`。

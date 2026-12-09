@@ -60,7 +60,16 @@ export function handleUpdateTask(repos: Repositories, input: UpdateTaskInput): U
       throw new Error(`Task ${input.task_id} is owned by ${task.agentId}; agent_id is required.`);
     }
     const collaborative = input.kind === 'question' || input.kind === 'finding';
-    if (!collaborative && input.agent_id !== task.agentId) {
+    const collaborator = repos.collaborations.getCollaborator(task.taskId, input.agent_id);
+    const allowedAsCollaborator =
+      collaborator !== undefined &&
+      (collaborator.role === 'maintainer' ||
+        collaborator.role === 'contributor' ||
+        (collaborator.role === 'reviewer' &&
+          (input.kind === 'answer' ||
+            input.kind === 'blocker' ||
+            input.kind === 'assumption')));
+    if (!collaborative && !allowedAsCollaborator && input.agent_id !== task.agentId) {
       const recovery = recoveryGuidance(repos, task, input.agent_id, Date.now());
       throw new Error(
         `Agent ${input.agent_id} cannot record ${input.kind} for ${input.task_id}; current owner is ${task.agentId}.${recovery}`,

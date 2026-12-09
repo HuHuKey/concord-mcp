@@ -4,10 +4,15 @@ import type {
   OwnershipEventRecord,
   Repositories,
   ReviewRecord,
+  TaskCollaboratorRecord,
   TaskRecord,
   TaskUpdateRecord,
   AgentMessageRecord,
 } from '../db/index.js';
+import {
+  summarizeContributionReviews,
+  type ContributionWithReviews,
+} from './collaborate-work.js';
 import type { GetTaskContextInput } from '../domain/operations.js';
 import { detectOverlaps, type OverlapWarning } from '../domain/overlap.js';
 import { resolvePathsFromCheckout } from '../workspaces/overlap-paths.js';
@@ -22,6 +27,8 @@ export interface TaskContextResult {
   pendingHandoff: HandoffRecord | undefined;
   ownershipHistory: OwnershipEventRecord[];
   messages: AgentMessageRecord[];
+  collaborators: TaskCollaboratorRecord[];
+  contributions: ContributionWithReviews[];
 }
 
 /** Superseded decisions stay in the log but are hidden unless the caller asks for them. */
@@ -77,5 +84,22 @@ export function handleGetTaskContext(
     pendingHandoff: repos.handoffs.pendingForTask(task.taskId),
     ownershipHistory: repos.ownershipEvents.listByTask(task.taskId),
     messages: repos.agentMessages.listByTask(task.taskId),
+    collaborators: repos.collaborations.listCollaborators(task.taskId),
+    contributions: (() => {
+      const reviewsByContribution = new Map<number, ReturnType<typeof repos.collaborations.listReviews>>();
+      for (const review of repos.collaborations.listReviewsByTask(task.taskId)) {
+        const list = reviewsByContribution.get(review.contributionId) ?? [];
+        list.push(review);
+        reviewsByContribution.set(review.contributionId, list);
+      }
+      return repos.collaborations.listContributions(task.taskId).map((contribution) => {
+        const reviews = reviewsByContribution.get(contribution.id) ?? [];
+        return {
+          contribution,
+          reviews,
+          reviewSummary: summarizeContributionReviews(contribution, reviews),
+        };
+      });
+    })(),
   };
 }
