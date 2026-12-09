@@ -22,6 +22,7 @@ import type { TelemetryRecorder } from '../telemetry/events.js';
 import type { WorkspaceContext } from '../workspaces/manager.js';
 import { SocketAgentMessageDispatcher } from '../relay/socket-dispatcher.js';
 import {
+  collaborateWorkInputShape,
   finishWorkInputShape,
   type FinishWorkInput,
   inspectWorkInputShape,
@@ -37,6 +38,7 @@ import {
   type UpdateWorkInput,
 } from '../domain/schemas.js';
 import { handleClaimWork, type ClaimWorkResult } from './claim-work.js';
+import { handleCollaborateWork, type CollaborateWorkResult } from './collaborate-work.js';
 import {
   handleAcceptHandoff,
   handleDeclineHandoff,
@@ -73,6 +75,7 @@ export const PUBLIC_WORKFLOW_TOOLS = [
   'inspect_work',
   'update_work',
   'transfer_work',
+  'collaborate_work',
   'finish_work',
   'set_alias',
   'leave_concord',
@@ -216,6 +219,7 @@ export function handleStartWork(
 }
 
 export { handleInspectWork, type InspectWorkResult } from './inspect-work.js';
+export { handleCollaborateWork, type CollaborateWorkResult } from './collaborate-work.js';
 
 export type UpdateWorkResult = UpdateTaskResult | SendAgentMessageResult;
 
@@ -541,6 +545,81 @@ function taskFields(task: TaskRecord): Record<string, unknown> {
     assigned_agent_id: task.assignedAgentId,
     lease_expires_at: task.leaseExpiresAt,
   };
+}
+
+
+function collaborateText(result: CollaborateWorkResult): string {
+  switch (result.action) {
+    case 'join':
+      return `Joined ${result.task.taskId} as ${result.collaborator.role} (${result.collaborator.agentId}); ${String(result.collaborators.length)} collaborator(s).`;
+    case 'leave':
+      return `Left ${result.task.taskId} (${result.removed ? 'removed' : 'not a collaborator'}); ${String(result.collaborators.length)} collaborator(s) remaining.`;
+    case 'propose':
+      return `Opened PR #${String(result.contribution.prNumber)} on ${result.task.taskId} (base v${String(result.contribution.baseVersion)}): ${result.contribution.title}.`;
+    case 'update_proposal':
+      return `Updated PR #${String(result.contribution.prNumber)} on ${result.task.taskId} to rev ${String(result.contribution.revision)} (status ${result.contribution.status}).`;
+    case 'review':
+      return `Reviewed PR #${String(result.contribution.prNumber)} on ${result.task.taskId} (${result.review.verdict}); PR status ${result.contribution.status}.`;
+    case 'merge':
+      return `Merged PR #${String(result.contribution.prNumber)} into ${result.task.taskId}; task version ${String(result.task.version)}, ${String(result.overlaps.length)} overlap(s).`;
+    case 'close_proposal':
+      return `Closed PR #${String(result.contribution.prNumber)} on ${result.task.taskId}.`;
+  }
+}
+
+function collaborateStructured(result: CollaborateWorkResult): Record<string, unknown> {
+  switch (result.action) {
+    case 'join':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        collaborator: result.collaborator,
+        collaborators: result.collaborators,
+      };
+    case 'leave':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        removed: result.removed,
+        collaborators: result.collaborators,
+      };
+    case 'propose':
+    case 'update_proposal':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        contribution: result.contribution,
+        review_summary: result.reviewSummary,
+      };
+    case 'review':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        contribution: result.contribution,
+        review: result.review,
+        review_summary: result.reviewSummary,
+      };
+    case 'merge':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        contribution: result.contribution,
+        review_summary: result.reviewSummary,
+        scope_added: result.scopeAdded,
+        overlaps: result.overlaps.map((overlap) => ({
+          task_id: overlap.taskId,
+          title: overlap.title,
+          reasons: overlap.reasons,
+        })),
+        recorded_update_ids: result.recordedUpdates.map((entry) => entry.id),
+      };
+    case 'close_proposal':
+      return {
+        action: result.action,
+        ...taskFields(result.task),
+        contribution: result.contribution,
+      };
+  }
 }
 
 function transferFields(result: TransferWorkResult): Record<string, unknown> {
@@ -976,6 +1055,41 @@ export function registerWorkflowTools(
             ...workspaceStructured(workspace),
             action: args.action,
             ...transferFields(result),
+          },
+        },
+        repos,
+        requestMeta,
+      );
+    },
+  );
+
+
+  server.registerTool(
+    'collaborate_work',
+    {
+      title: '多人协作与PR合并',
+      description:
+        '围绕同一任务进行类 GitHub PR 的多人协作：加入/退出协作（join/leave）、提交变更提案 PR（propose）、' +
+        '推送修订版（update_proposal）、评审（review：approve/request_changes/comment）、' +
+        '合并 PR 到主任务（merge，自动合并改动范围/决策并递增任务版本号）或关闭提案（close_proposal）。',
+      inputSchema: collaborateWorkInputShape,
+    },
+    (args, extra) => {
+      const workspace = selectToolWorkspace(selectWorkspace, args.workspace_id);
+      const requestMeta = parseOpenCodeRequestIdentityMetadata(extra._meta);
+      const result = handleCollaborateWork(repos, withActor(repos, args, requestMeta));
+      onWrite?.(workspace);
+      return withSessionAdvisories(
+        {
+          content: [
+            {
+              type: 'text',
+              text: withWorkspaceText(collaborateText(result), workspace),
+            },
+          ],
+          structuredContent: {
+            ...workspaceStructured(workspace),
+            ...collaborateStructured(result),
           },
         },
         repos,
