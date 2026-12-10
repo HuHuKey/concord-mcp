@@ -218,11 +218,7 @@ export function handleSendAgentMessage(
     idempotentReplay = true;
   } else {
     const resolvedChannelId =
-      input.channelId ??
-      task?.channelId ??
-      parent?.channelId ??
-      sender.channelId ??
-      'general';
+      input.channelId ?? task?.channelId ?? parent?.channelId ?? sender.channelId;
     message = repos.agentMessages.create({
       messageId: randomUUID(),
       project: taskProject,

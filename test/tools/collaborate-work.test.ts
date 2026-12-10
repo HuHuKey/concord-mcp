@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { buildStatus } from '../../src/artifacts/work-state-view.js';
 import { createRepositories, openDatabase, type ConcordDatabase } from '../../src/db/index.js';
@@ -410,11 +411,116 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
         name: 'inspect_work',
         arguments: { task_id: 'TASK-MCP-PR' },
       });
-      const text = (inspectRes.content as { type: string; text?: string }[])[0]?.text ?? '';
+      const mcpContentSchema = z.array(z.object({ text: z.string().optional() }));
+      const parsedContent = mcpContentSchema.safeParse(inspectRes.content);
+      const text = parsedContent.success ? (parsedContent.data[0]?.text ?? '') : '';
       expect(text).toContain('1 collaborator(s)');
       expect(text).toContain('1 PR(s)');
     } finally {
       await Promise.allSettled([client.close(), server.close()]);
+    }
+  });
+
+  it('propagates task.channelId to all collaboration event records', () => {
+    const repos = setupRepos();
+
+    handleStartWork(repos, {
+      task_id: 'TASK-CH-1',
+      title: '独立频道协作事件归属验证',
+      kind: 'codex',
+      agent_id: 'codex:owner',
+      channel_id: 'research-lab',
+    });
+    handleRegisterAgent(repos, {
+      agent_id: 'claude:worker',
+      kind: 'claude-code',
+      channel_id: 'research-lab',
+    });
+    handleRegisterAgent(repos, {
+      agent_id: 'gemini:reviewer',
+      kind: 'gemini',
+      channel_id: 'research-lab',
+    });
+
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'join',
+      agent_id: 'claude:worker',
+      role: 'contributor',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: 'PR #1',
+      what_changed: 'initial draft',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'update_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 1,
+      what_changed: 'rev 2',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'review',
+      agent_id: 'gemini:reviewer',
+      pr_number: 1,
+      verdict: 'approve',
+      comment: 'LGTM',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'merge',
+      agent_id: 'codex:owner',
+      pr_number: 1,
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: 'PR #2',
+      what_changed: 'to close',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'close_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 2,
+      reason: 'superseded',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'leave',
+      agent_id: 'claude:worker',
+    });
+
+    const collabTools = new Set([
+      'join_task',
+      'propose_contribution',
+      'update_contribution',
+      'review_contribution',
+      'merge_contribution',
+      'close_contribution',
+      'leave_task',
+    ]);
+    const collabEvents = repos.events
+      .listByTask('TASK-CH-1')
+      .filter((event) => collabTools.has(event.tool));
+
+    expect(collabEvents.map((event) => event.tool)).toEqual([
+      'join_task',
+      'propose_contribution',
+      'update_contribution',
+      'review_contribution',
+      'merge_contribution',
+      'propose_contribution',
+      'close_contribution',
+      'leave_task',
+    ]);
+    for (const event of collabEvents) {
+      expect(event.channelId).toBe('research-lab');
     }
   });
 });

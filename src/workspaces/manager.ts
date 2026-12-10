@@ -111,9 +111,7 @@ export class WorkspaceManager {
       if (refusal !== undefined) throw new Error(refusal);
       const store = this.#resolveStore(repoRoot);
       const repos = { ...this.#open(store.databasePath, store.project), checkoutRoot: repoRoot };
-      if (repos.channels !== undefined) {
-        syncWorkspaceChannelsToDb(store.concordPath, repos);
-      }
+      syncWorkspaceChannelsToDb(store.concordPath, repos);
       context = {
         workspaceId,
         repoRoot,
