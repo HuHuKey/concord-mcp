@@ -11,6 +11,7 @@ import { stopWatchersForAgent } from '../cli/commands/wake.js';
 import { receiverActive } from '../domain/delivery.js';
 import { harnessConfigFor } from '../domain/harness-config.js';
 import {
+  agentIdForSession,
   parseOpenCodeRequestIdentityMetadata,
   resolveActorId,
   type AgentIdentity,
@@ -158,7 +159,10 @@ function startWork(
         })
       : undefined;
   const channelId = input.channel_id ?? configuredChannel ?? existingAgent?.channelId ?? 'general';
-  if (input.channel_id !== undefined || (configuredChannel !== undefined && configuredChannel !== 'general')) {
+  if (
+    input.channel_id !== undefined ||
+    (configuredChannel !== undefined && configuredChannel !== 'general')
+  ) {
     repos.channels.upsert({ channelId });
   } else {
     repos.channels.ensureDefault();
@@ -290,9 +294,7 @@ export function handleUpdateWork(
   }
   if (operation !== 'record') {
     const resolvedTo =
-      input.to_agent_id === undefined
-        ? undefined
-        : resolveTargetAgentId(repos, input.to_agent_id);
+      input.to_agent_id === undefined ? undefined : resolveTargetAgentId(repos, input.to_agent_id);
     return handleSendAgentMessageWithDelivery(
       repos,
       {
@@ -568,7 +570,9 @@ export function handleJoinChannel(
     );
     const existing = repos.agents.get(input.agent_id);
     const alias =
-      input.alias === undefined ? undefined : claimAliasForAgent(repos, input.agent_id, input.alias, now);
+      input.alias === undefined
+        ? undefined
+        : claimAliasForAgent(repos, input.agent_id, input.alias, now);
     const makePrimary = input.make_primary !== false;
     const agent =
       existing === undefined
@@ -741,7 +745,6 @@ function taskFields(task: TaskRecord): Record<string, unknown> {
     lease_expires_at: task.leaseExpiresAt,
   };
 }
-
 
 function collaborateText(result: CollaborateWorkResult): string {
   switch (result.action) {
@@ -941,7 +944,30 @@ export function registerWorkflowTools(
     };
   };
 
-  const { sessionForRequest, takeDriftAdvisory } = liveSession(session, requestIdentity);
+  const { sessionForRequest: resolveSession, takeDriftAdvisory } = liveSession(
+    session,
+    requestIdentity,
+  );
+  // DSH gives each agent its own MCP process. Bind the first successful
+  // start_work to its chosen identity; otherwise use the wake hook's session ID.
+  const dshSessionId =
+    process.env['CONCORD_AGENT_KIND'] === 'deepseek'
+      ? process.env['CONCORD_DSH_SESSION_ID']?.trim()
+      : undefined;
+  let dshIdentity: AgentIdentity | undefined;
+  const sessionForRequest = (
+    callRepos: Repositories,
+    meta: OpenCodeRequestIdentityMetadata | undefined,
+  ): AgentIdentity | undefined =>
+    resolveSession(callRepos, meta) ??
+    dshIdentity ??
+    (dshSessionId
+      ? {
+          agentId: agentIdForSession('deepseek', dshSessionId),
+          kind: 'deepseek',
+          origin: 'session',
+        }
+      : undefined);
 
   /** Once per session: env identity and the hook-bound session diverged. */
   const withDriftAdvisory = <T extends WorkflowToolResponse>(result: T): T => {
@@ -968,14 +994,24 @@ export function registerWorkflowTools(
     callRepos: Repositories,
     args: T,
     meta: OpenCodeRequestIdentityMetadata | undefined,
-  ): WithActor<T> => ({
-    ...args,
-    agent_id: resolveActorId(
-      sessionForRequest(callRepos, meta),
-      args.agent_id,
-      process.env['CONCORD_AGENT_KIND'],
-    ),
-  });
+  ): WithActor<T> => {
+    if (dshIdentity && args.agent_id?.trim() && args.agent_id.trim() !== dshIdentity.agentId) {
+      throw new Error(
+        `DSH session is bound to ${dshIdentity.agentId}; cannot act as ${args.agent_id.trim()}.`,
+      );
+    }
+    return {
+      ...args,
+      agent_id:
+        dshSessionId && !dshIdentity && !resolveSession(callRepos, meta) && args.agent_id?.trim()
+          ? args.agent_id.trim()
+          : resolveActorId(
+              sessionForRequest(callRepos, meta),
+              args.agent_id,
+              process.env['CONCORD_AGENT_KIND'],
+            ),
+    };
+  };
 
   server.registerTool(
     'start_work',
@@ -993,14 +1029,19 @@ export function registerWorkflowTools(
       // The session's kind wins alongside its id: the id embeds the kind, so
       // registering under a different one would describe an agent that is not
       // the one being addressed.
+      const actor = withActor(repos, args, requestMeta).agent_id;
       const result = handleStartWork(
         repos,
         {
-          ...withActor(repos, args, requestMeta),
+          ...args,
+          agent_id: actor,
           kind: requestSession?.kind ?? args.kind,
         },
         workspace?.concordPath,
       );
+      if (dshSessionId && !dshIdentity && !resolveSession(repos, requestMeta)) {
+        dshIdentity = { agentId: actor, kind: 'deepseek', origin: 'operator' };
+      }
       const startedTaskFlowId = taskFlowId(telemetry, result.claim.task.taskId);
       if (startedTaskFlowId !== undefined) {
         telemetry?.recordEvent({
@@ -1262,7 +1303,6 @@ export function registerWorkflowTools(
     },
   );
 
-
   server.registerTool(
     'collaborate_work',
     {
@@ -1493,7 +1533,8 @@ export function registerWorkflowTools(
     'archive_channel',
     {
       title: '归档频道',
-      description: '将已结束的协作频道归档，并默认归档该频道下的离线成员（保留历史记录与审计溯源）。',
+      description:
+        '将已结束的协作频道归档，并默认归档该频道下的离线成员（保留历史记录与审计溯源）。',
       inputSchema: archiveChannelInputShape,
     },
     (args, extra) => {

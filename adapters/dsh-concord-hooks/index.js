@@ -131,6 +131,7 @@ export function apply(ctx, config = {}) {
         env: {
           CONCORD_AGENT_KIND: 'deepseek',
           CONCORD_REPO_ROOT: cwd,
+          CONCORD_DSH_SESSION_ID: agent?.session?.id || '',
         },
         failOnStartupError: false,
       })

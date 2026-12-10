@@ -1,13 +1,17 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { openDatabase } from '../../src/db/connection.js';
 import { createRepositories, type Repositories } from '../../src/db/index.js';
 import { createServer } from '../../src/server.js';
 import { drainInbox, registerPullEndpoint } from '../../src/cli/commands/inbox.js';
 import type { AvailableUpdate } from '../../src/update-notifier.js';
-import { resolveIdentity, type AgentIdentity } from '../../src/domain/identity.js';
+import {
+  agentIdForSession,
+  resolveIdentity,
+  type AgentIdentity,
+} from '../../src/domain/identity.js';
 import type { SemanticTelemetryEvent, TelemetryRecorder } from '../../src/telemetry/events.js';
 import { PUBLIC_WORKFLOW_TOOLS } from '../../src/tools/workflow.js';
 
@@ -46,6 +50,48 @@ describe('simplified workflow MCP contract', () => {
   beforeEach(() => {
     repos = createRepositories(openDatabase(':memory:'));
   });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, 'deepseek:custom'])(
+    'binds a DSH session identity %s across workflow calls',
+    async (chosen) => {
+      vi.stubEnv('CONCORD_AGENT_KIND', 'deepseek');
+      vi.stubEnv('CONCORD_DSH_SESSION_ID', 'session-example');
+      const harness = await connect(repos);
+      try {
+        const identity = chosen ?? agentIdForSession('deepseek', 'session-example');
+        const started = await harness.client.callTool({
+          name: 'start_work',
+          arguments: {
+            task_id: 'DSH-1',
+            title: 'DSH identity',
+            kind: 'deepseek',
+            ...(chosen ? { agent_id: chosen } : {}),
+          },
+        });
+        expect(started.isError).not.toBe(true);
+        expect(repos.tasks.get('DSH-1')?.agentId).toBe(identity);
+        const updated = await harness.client.callTool({
+          name: 'update_work',
+          arguments: { task_id: 'DSH-1', kind: 'progress', content: 'done' },
+        });
+        expect(updated.isError).not.toBe(true);
+        const otherActor = await harness.client.callTool({
+          name: 'update_work',
+          arguments: {
+            task_id: 'DSH-1',
+            agent_id: 'deepseek:other',
+            kind: 'progress',
+            content: 'wrong actor',
+          },
+        });
+        expect(otherActor.isError).toBe(true);
+      } finally {
+        await close(harness);
+      }
+    },
+  );
 
   it('exposes exactly five workflow tools and no legacy aliases', async () => {
     const harness = await connect(repos);
