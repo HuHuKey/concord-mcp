@@ -228,16 +228,18 @@ function parseLaunchLayout(raw: string): LaunchLayout {
   if (raw === 'windows' || raw === 'tiled' || raw === 'main-vertical') {
     return raw;
   }
-  throw new Error(
-    `Invalid --layout "${raw}". Expected one of: windows, tiled, main-vertical.`,
-  );
+  throw new Error(`Invalid --layout "${raw}". Expected one of: windows, tiled, main-vertical.`);
 }
 
 export function writeLaunchBundle(
   outDir: string,
   composed: ComposedSession,
   plan: LaunchPlan,
-): { readonly written: readonly string[]; readonly launchScriptPath: string; readonly teardownScriptPath: string } {
+): {
+  readonly written: readonly string[];
+  readonly launchScriptPath: string;
+  readonly teardownScriptPath: string;
+} {
   const targetDir = resolve(outDir);
   const written = writeComposedDirectory(targetDir, composed);
   const launchScriptPath = join(targetDir, 'launch.sh');
@@ -420,9 +422,24 @@ export function registerComposeCommand(program: Command): void {
     .option('--deliverable <text>', '内联指定或覆盖交付标准')
     .option('--context <ref>', '追加必读上下文路径或 URI（可重复传入）', collectValues, [])
     .option('--frozen <path>', '追加禁止修改的冻结路径（可重复传入）', collectValues, [])
-    .option('--slot <spec>', '为槽位指定角色与可选别名：<slot>=<role>[:<alias>]（可重复）', collectValues, [])
-    .option('--bind <spec>', '将槽位绑定到具体 ACP 执行端：<slot>=<acp>（可重复）', collectValues, [])
-    .option('--slot-files <spec>', '为读写槽位声明预期修改文件：<slot>=<f1,f2>（可重复）', collectValues, [])
+    .option(
+      '--slot <spec>',
+      '为槽位指定角色与可选别名：<slot>=<role>[:<alias>]（可重复）',
+      collectValues,
+      [],
+    )
+    .option(
+      '--bind <spec>',
+      '将槽位绑定到具体 ACP 执行端：<slot>=<acp>（可重复）',
+      collectValues,
+      [],
+    )
+    .option(
+      '--slot-files <spec>',
+      '为读写槽位声明预期修改文件：<slot>=<f1,f2>（可重复）',
+      collectValues,
+      [],
+    )
     .option('--max-rounds <n>', '覆盖最大交锋轮次')
     .option('--include-optional', '启用拓扑中的所有可选槽位', false)
     .option('--allow-overlap', '允许多个读写槽位认领重叠文件（仅报告警告）', false)

@@ -49,12 +49,12 @@ describe('multi-agent one-click launcher (tmux + git worktree)', () => {
     for (const slot of readOnlySlots) {
       expect(slot.needsWorktree).toBe(false);
       expect(slot.branchName).toBeNull();
-      expect(slot.workdirExpr).toBe('$REPO_ROOT');
+      expect(slot.workdirExpr).toBe('"$REPO_ROOT"');
     }
     for (const slot of writableSlots) {
       expect(slot.needsWorktree).toBe(true);
       expect(slot.branchName).toBe(`concord/sprint-01/${slot.safeSlot}`);
-      expect(slot.workdirExpr).toBe(`$REPO_ROOT/.concord/worktrees/sprint-01/${slot.safeSlot}`);
+      expect(slot.workdirExpr).toBe(`"$REPO_ROOT/.concord/worktrees/sprint-01/${slot.safeSlot}"`);
     }
 
     expect(plan.launchScript).toContain("CHANNEL_ID='alpha-sprint'");
@@ -81,7 +81,7 @@ describe('multi-agent one-click launcher (tmux + git worktree)', () => {
     expect(plan.slots.every((s) => !s.needsWorktree)).toBe(true);
     expect(plan.launchScript).not.toContain('ensure_worktree');
     expect(plan.launchScript).toContain('tmux split-window -t "$SESSION_NAME:0"');
-    expect(plan.launchScript).toContain("tmux select-layout -t \"$SESSION_NAME:0\" 'tiled'");
+    expect(plan.launchScript).toContain('tmux select-layout -t "$SESSION_NAME:0" \'tiled\'');
   });
 
   it('maps ACP runtime ids to non-quoting-fragile prompt-file commands', () => {
@@ -96,13 +96,39 @@ describe('multi-agent one-click launcher (tmux + git worktree)', () => {
 
   it('generates bash-syntax-valid launch.sh and teardown.sh bundles with executable permissions', () => {
     const catalog = loadTemplateCatalog();
+    const topicTitle = `Quoted $HOME \`cmd\` 'single' "double" 专题\n$(touch /tmp/concord-launch-header-pwn)`;
     const composed = composeSession(catalog, {
       recipeIdOrPath: 'dual-review-workers-demo',
-      inlineTopic: {
-        title: `Quoted $HOME \`cmd\` 'single' "double" 专题`,
-      },
+      inlineTopic: { title: topicTitle },
     });
-    const plan = buildLaunchPlan(composed, {
+    const coordinatorIndex = composed.slots.findIndex((slot) => slot.isCoordinator);
+    expect(coordinatorIndex).toBeGreaterThanOrEqual(0);
+    const coordinatorSession = {
+      ...composed,
+      slots: composed.slots.map((slot, index) =>
+        index === coordinatorIndex ? { ...slot, accessMode: 'write_scoped' as const } : slot,
+      ),
+    };
+    const coordinatorPlan = buildLaunchPlan(coordinatorSession);
+    expect(coordinatorPlan.slots[coordinatorIndex]?.needsWorktree).toBe(false);
+
+    const writableIndex = composed.slots.findIndex(
+      (slot) => slot.accessMode !== 'read_only' && !slot.isCoordinator,
+    );
+    expect(writableIndex).toBeGreaterThanOrEqual(0);
+    const hostileSession = {
+      ...composed,
+      slots: composed.slots.map((slot, index) =>
+        index === writableIndex
+          ? {
+              ...slot,
+              alias: `agent\n__CONCORD_RUN__\n`,
+              worktree: '$(touch /tmp/concord-launch-worktree-pwn)',
+            }
+          : slot,
+      ),
+    };
+    const plan = buildLaunchPlan(hostileSession, {
       channelId: 'research-lab',
     });
 
@@ -115,14 +141,41 @@ describe('multi-agent one-click launcher (tmux + git worktree)', () => {
     expect(existsSync(join(dir, 'manifest.json'))).toBe(true);
     expect(statSync(bundle.launchScriptPath).mode & 0o111).not.toBe(0);
     expect(statSync(bundle.teardownScriptPath).mode & 0o111).not.toBe(0);
-    expect(readFileSync(bundle.launchScriptPath, 'utf8')).toContain(
-      `Quoted $HOME \`cmd\` 'single' "double" 专题`,
+    const launchText = readFileSync(bundle.launchScriptPath, 'utf8');
+    expect(launchText).toContain(
+      `# Topic: Quoted $HOME \`cmd\` 'single' "double" 专题 $(touch /tmp/concord-launch-header-pwn)`,
     );
+    expect(launchText).toContain("WORKDIR='$(touch /tmp/concord-launch-worktree-pwn)'");
+    const headerLines = launchText.split('\n').slice(0, 10);
+    expect(headerLines.some((line) => line.startsWith('# Topic:'))).toBe(true);
+    expect(headerLines.some((line) => line.startsWith('# Channel:'))).toBe(true);
+    const topicIndex = headerLines.findIndex((line) => line.startsWith('# Topic:'));
+    expect(headerLines[topicIndex + 1]).toMatch(/^# Channel:/u);
 
-    const checkLaunch = spawnSync('bash', ['-n', bundle.launchScriptPath], { encoding: 'utf8' });
+    const lines = launchText.split('\n');
+    const runnerBodies: string[] = [];
+    for (let index = 0; index < lines.length; index += 1) {
+      const match = lines[index]?.match(/^ {2}cat > "\$PROMPTS_DIR\/run-[^"]+" <<'([^']+)'$/u);
+      const delimiter = match?.[1];
+      if (delimiter === undefined) continue;
+      let end = index + 1;
+      while (end < lines.length && lines[end] !== delimiter) end += 1;
+      expect(lines[end]).toBe(delimiter);
+      runnerBodies.push(lines.slice(index + 1, end).join('\n'));
+      index = end;
+    }
+    expect(runnerBodies).toHaveLength(plan.slots.length);
+    for (const runnerBody of runnerBodies) {
+      const runnerSyntax = spawnSync('bash', ['-n'], { input: runnerBody, encoding: 'utf8' });
+      expect(runnerSyntax.status, runnerSyntax.stderr).toBe(0);
+    }
+
+    const checkLaunch = spawnSync('bash', ['-n'], { encoding: 'utf8', input: launchText });
     expect(checkLaunch.status, checkLaunch.stderr).toBe(0);
 
-    const checkTeardown = spawnSync('bash', ['-n', bundle.teardownScriptPath], { encoding: 'utf8' });
+    const checkTeardown = spawnSync('bash', ['-n', bundle.teardownScriptPath], {
+      encoding: 'utf8',
+    });
     expect(checkTeardown.status, checkTeardown.stderr).toBe(0);
   });
 });

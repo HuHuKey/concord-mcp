@@ -66,6 +66,22 @@ function uniqueHeredocDelimiter(slotSlug: string, content: string): string {
   return delimiter;
 }
 
+function uniqueRunnerDelimiter(content: string): string {
+  const base = '__CONCORD_RUN__';
+  let delimiter = base;
+  let counter = 1;
+  while (content.includes(delimiter)) {
+    delimiter = `${base}_${String(counter)}`;
+    counter += 1;
+  }
+  return delimiter;
+}
+
+/** Collapse line breaks so a title/name can never escape a `#` comment line. */
+function singleLine(value: string): string {
+  return value.replace(/[\r\n]+/gu, ' ');
+}
+
 /**
  * Map a bound ACP runtime ID to a concrete shell command that reads its
  * compiled prompt from `$PROMPT_FILE` and runs inside `$WORKDIR`.
@@ -98,10 +114,7 @@ export function buildLaunchPlan(
   composed: ComposedSession,
   options: LaunchScriptOptions = {},
 ): LaunchPlan {
-  const channelId = sanitizeShellSlug(
-    options.channelId ?? composed.topic.id,
-    'general',
-  );
+  const channelId = sanitizeShellSlug(options.channelId ?? composed.topic.id, 'general');
   const defaultSession = `concord-${sanitizeShellSlug(composed.formationId, 'team')}-${channelId}`;
   const sessionName = sanitizeShellSlug(options.sessionName ?? defaultSession, 'concord-team');
   const layout: LaunchLayout = options.layout ?? 'windows';
@@ -115,13 +128,14 @@ export function buildLaunchPlan(
     const safeSlot = sanitizeShellSlug(item.slot, `slot-${String(idx + 1)}`);
     const num = String(idx + 1).padStart(2, '0');
     const promptFileName = `${num}-${safeSlot}.md`;
-    const needsWorktree = worktreesEnabled && item.accessMode !== 'read_only';
-    const branchName = needsWorktree
-      ? (item.branch ?? `concord/${sessionName}/${safeSlot}`)
-      : null;
-    const workdirExpr = needsWorktree
-      ? (item.worktree ?? `$REPO_ROOT/${worktreeRoot}/${safeSlot}`)
-      : '$REPO_ROOT';
+    const needsWorktree =
+      worktreesEnabled && item.accessMode !== 'read_only' && !item.isCoordinator;
+    const branchName = needsWorktree ? (item.branch ?? `concord/${sessionName}/${safeSlot}`) : null;
+    const workdirExpr = !needsWorktree
+      ? '"$REPO_ROOT"'
+      : item.worktree !== undefined
+        ? shellQuote(item.worktree)
+        : `"$REPO_ROOT/${worktreeRoot}/${safeSlot}"`;
 
     return {
       index: idx,
@@ -192,8 +206,8 @@ function renderLaunchScript(
     'set -euo pipefail',
     '',
     `# Concord One-Click Multi-Agent Launcher`,
-    `# Formation: ${composed.formationName} (${composed.formationId})`,
-    `# Topic: ${composed.topic.title}`,
+    `# Formation: ${singleLine(composed.formationName)} (${singleLine(composed.formationId)})`,
+    `# Topic: ${singleLine(composed.topic.title)}`,
     `# Channel: ${ctx.channelId} | Session: ${ctx.sessionName} | Layout: ${ctx.layout}`,
     '',
     'command -v tmux >/dev/null 2>&1 || { echo "Error: tmux is required to launch the formation." >&2; exit 1; }',
@@ -221,7 +235,9 @@ function renderLaunchScript(
   const worktreeSlots = ctx.slots.filter((slot) => slot.needsWorktree);
   if (worktreeSlots.length > 0) {
     lines.push('# --- 2. Prepare isolated git worktrees for writable slots ---');
-    lines.push('command -v git >/dev/null 2>&1 || { echo "Error: git is required for worktree isolation." >&2; exit 1; }');
+    lines.push(
+      'command -v git >/dev/null 2>&1 || { echo "Error: git is required for worktree isolation." >&2; exit 1; }',
+    );
     lines.push(`mkdir -p "$REPO_ROOT/${ctx.worktreeRoot}"`);
     lines.push('ensure_worktree() {');
     lines.push('  local wt_path="$1"');
@@ -230,7 +246,9 @@ function renderLaunchScript(
     lines.push('    echo "[worktree] reusing $wt_path ($branch_name)"');
     lines.push('    return 0');
     lines.push('  fi');
-    lines.push('  if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch_name"; then');
+    lines.push(
+      '  if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch_name"; then',
+    );
     lines.push('    git -C "$REPO_ROOT" worktree add "$wt_path" "$branch_name"');
     lines.push('  else');
     lines.push('    git -C "$REPO_ROOT" worktree add -b "$branch_name" "$wt_path" "$BASE_REF"');
@@ -239,7 +257,7 @@ function renderLaunchScript(
     lines.push('');
     for (const slot of worktreeSlots) {
       if (slot.branchName !== null) {
-        lines.push(`ensure_worktree "${slot.workdirExpr}" ${shellQuote(slot.branchName)}`);
+        lines.push(`ensure_worktree ${slot.workdirExpr} ${shellQuote(slot.branchName)}`);
       }
     }
     lines.push('');
@@ -251,33 +269,36 @@ function renderLaunchScript(
   lines.push('else');
 
   for (const [idx, slot] of ctx.slots.entries()) {
-    const runnerScriptPath = `"$PROMPTS_DIR/run-${slot.safeSlot}.sh"`;
-    lines.push(`  cat > ${runnerScriptPath} <<'__CONCORD_RUN__'`);
-    lines.push('#!/usr/bin/env bash');
-    lines.push('set -euo pipefail');
-    lines.push(`export CONCORD_CHANNEL_ID=${shellQuote(ctx.channelId)}`);
-    lines.push(`export CONCORD_SLOT=${shellQuote(slot.slot)}`);
-    lines.push(`export CONCORD_ALIAS=${shellQuote(slot.alias)}`);
-    lines.push(`export CONCORD_TASK_ID=${shellQuote(slot.taskId)}`);
-    lines.push(`WORKDIR="${slot.workdirExpr}"`);
-    lines.push(`PROMPT_FILE="$PROMPTS_DIR/${slot.promptFileName}"`);
-    lines.push('cd "$WORKDIR"');
-    lines.push(slot.acpCommand);
-    lines.push('__CONCORD_RUN__');
+    const runnerFileName = `run-${slot.promptFileName.replace(/\.md$/u, '.sh')}`;
+    const runnerScriptPath = `"$PROMPTS_DIR/${runnerFileName}"`;
+    const runnerBody = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      `export CONCORD_CHANNEL_ID=${shellQuote(ctx.channelId)}`,
+      `export CONCORD_SLOT=${shellQuote(slot.slot)}`,
+      `export CONCORD_ALIAS=${shellQuote(slot.alias)}`,
+      `export CONCORD_TASK_ID=${shellQuote(slot.taskId)}`,
+      `WORKDIR=${slot.workdirExpr}`,
+      `PROMPT_FILE="$PROMPTS_DIR/${slot.promptFileName}"`,
+      'cd "$WORKDIR"',
+      slot.acpCommand,
+    ].join('\n');
+    const runDelim = uniqueRunnerDelimiter(runnerBody);
+    lines.push(`  cat > ${runnerScriptPath} <<'${runDelim}'`);
+    lines.push(runnerBody);
+    lines.push(runDelim);
     lines.push(`  chmod +x ${runnerScriptPath}`);
-    const paneCmd = `"REPO_ROOT=$(printf '%q' "$REPO_ROOT") PROMPTS_DIR=$(printf '%q' "$PROMPTS_DIR") bash $(printf '%q' "$PROMPTS_DIR/run-${slot.safeSlot}.sh")"`;
+    const paneCmd = `"REPO_ROOT=$(printf '%q' "$REPO_ROOT") PROMPTS_DIR=$(printf '%q' "$PROMPTS_DIR") bash $(printf '%q' "$PROMPTS_DIR/${runnerFileName}")"`;
     if (idx === 0) {
       lines.push(
-        `  tmux new-session -d -s "$SESSION_NAME" -n ${shellQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+        `  tmux new-session -d -s "$SESSION_NAME" -n ${shellQuote(slot.safeSlot)} -c ${slot.workdirExpr} ${paneCmd}`,
       );
     } else if (ctx.layout === 'windows') {
       lines.push(
-        `  tmux new-window -t "$SESSION_NAME" -n ${shellQuote(slot.safeSlot)} -c "${slot.workdirExpr}" ${paneCmd}`,
+        `  tmux new-window -t "$SESSION_NAME" -n ${shellQuote(slot.safeSlot)} -c ${slot.workdirExpr} ${paneCmd}`,
       );
     } else {
-      lines.push(
-        `  tmux split-window -t "$SESSION_NAME:0" -c "${slot.workdirExpr}" ${paneCmd}`,
-      );
+      lines.push(`  tmux split-window -t "$SESSION_NAME:0" -c ${slot.workdirExpr} ${paneCmd}`);
       lines.push(`  tmux select-layout -t "$SESSION_NAME:0" ${shellQuote(ctx.layout)}`);
     }
   }
@@ -322,13 +343,17 @@ function renderTeardownScript(ctx: {
   if (ctx.worktreesEnabled && worktreeSlots.length > 0) {
     lines.push('if [ "${1:-}" = "--prune-worktrees" ]; then');
     for (const slot of worktreeSlots) {
-      lines.push(`  if [ -d "${slot.workdirExpr}" ]; then`);
-      lines.push(`    git -C "$REPO_ROOT" worktree remove "${slot.workdirExpr}" || echo "[warn] skipped dirty worktree: ${slot.workdirExpr}"`);
+      lines.push(`  if [ -d ${slot.workdirExpr} ]; then`);
+      lines.push(
+        `    git -C "$REPO_ROOT" worktree remove ${slot.workdirExpr} || echo "[warn] skipped dirty worktree: ${slot.safeSlot}"`,
+      );
       lines.push('  fi');
     }
     lines.push('  git -C "$REPO_ROOT" worktree prune');
     lines.push('else');
-    lines.push(`  echo "[worktree] kept worktrees under $REPO_ROOT/${ctx.worktreeRoot} (pass --prune-worktrees to remove clean worktrees)"`);
+    lines.push(
+      `  echo "[worktree] kept worktrees under $REPO_ROOT/${ctx.worktreeRoot} (pass --prune-worktrees to remove clean worktrees)"`,
+    );
     lines.push('fi');
     lines.push('');
   }
