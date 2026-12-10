@@ -35,6 +35,7 @@ export const WORK_ACTIONS = [
   'inspect',
   'update',
   'transfer',
+  'collaborate',
   'finish',
   'alias',
   'leave',
@@ -46,6 +47,7 @@ const ACTION_DESCRIPTIONS: Readonly<Record<WorkAction, string>> = {
   inspect: 'Read the workspace, a task, an agent, or a message thread (inspect_work)',
   update: 'Record progress or a decision on a task, or message another agent (update_work)',
   transfer: 'Assign, accept, decline, release, reassign, offer, or reopen a task (transfer_work)',
+  collaborate: 'Join, propose PR, review, merge, or close a task contribution (collaborate_work)',
   finish: 'Record evidence and hand off, mark review-ready, complete, or close (finish_work)',
   alias: 'Set or clear a human-readable role alias for this agent (set_alias)',
   leave: 'Gracefully disconnect from Concord and stop background wake watcher (leave_concord)',
@@ -73,6 +75,10 @@ const workFlagsSchema = z.object({
   summary: z.string().optional(),
   message: z.string().optional(),
   alias: z.string().optional(),
+  pr: z.number().optional(),
+  role: z.string().optional(),
+  verdict: z.string().optional(),
+  comment: z.string().optional(),
 });
 export type WorkFlags = z.infer<typeof workFlagsSchema>;
 const commandOptionsSchema = workFlagsSchema.extend({ json: z.string().optional() });
@@ -122,6 +128,10 @@ const FLAGS: Readonly<Record<FlagName, FlagSpec>> = {
   summary: { usage: '--summary <text>', field: 'what_changed', help: 'What changed' },
   message: { usage: '--message <id>', field: 'message_id', help: 'Message thread to read' },
   alias: { usage: '--alias <name>', field: 'alias', help: 'Role-based display alias (empty to clear)' },
+  pr: { usage: '--pr <number>', field: 'pr_number', help: 'PR contribution number on the task', value: 'integer' },
+  role: { usage: '--role <role>', field: 'role', help: 'Collaborator role: contributor, reviewer, maintainer' },
+  verdict: { usage: '--verdict <verdict>', field: 'verdict', help: 'Review verdict: approve, request_changes, comment' },
+  comment: { usage: '--comment <text>', field: 'comment', help: 'Review comment' },
 };
 
 const ACTION_FLAGS: Readonly<Record<WorkAction, readonly FlagName[]>> = {
@@ -129,6 +139,7 @@ const ACTION_FLAGS: Readonly<Record<WorkAction, readonly FlagName[]>> = {
   inspect: ['task', 'message'],
   update: ['task', 'type', 'content'],
   transfer: ['task', 'action', 'to', 'expectedVersion'],
+  collaborate: ['task', 'action', 'pr', 'role', 'title', 'summary', 'verdict', 'comment', 'expectedVersion'],
   finish: ['task', 'expectedVersion', 'outcome', 'summary'],
   alias: ['alias'],
   leave: [],

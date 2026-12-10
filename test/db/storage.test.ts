@@ -1,3 +1,4 @@
+import { migrations } from '../../src/db/schema.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';

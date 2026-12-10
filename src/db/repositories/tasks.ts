@@ -42,6 +42,7 @@ export interface TaskRepository {
   touchActivity(taskId: string): TaskRecord | undefined;
   updateStatus(taskId: string, status: TaskStatus): TaskRecord | undefined;
   updateScope(taskId: string, scope: TaskScope): TaskRecord | undefined;
+  mergeScope(taskId: string, expectedVersion: number, scope: TaskScope): TaskRecord | undefined;
   transition(input: TaskTransition): TaskRecord | undefined;
 }
 
@@ -91,6 +92,12 @@ export function createTaskRepository(
        domains = @domains, risk_tags = @risk_tags,
        version = version + 1, updated_at = @updated_at
      WHERE project = @project AND task_id = @task_id`,
+  );
+  const mergeScopeStmt = db.prepare(
+    `UPDATE tasks SET expected_files = @expected_files, modules = @modules,
+       domains = @domains, risk_tags = @risk_tags,
+       version = version + 1, updated_at = @updated_at
+     WHERE project = @project AND task_id = @task_id AND version = @expected_version`,
   );
   const transitionStmt = db.prepare(
     `UPDATE tasks
@@ -183,6 +190,19 @@ export function createTaskRepository(
         updated_at: new Date().toISOString(),
       });
       return get(taskId);
+    },
+    mergeScope(taskId, expectedVersion, scope) {
+      const info = mergeScopeStmt.run({
+        project,
+        task_id: taskId,
+        expected_version: expectedVersion,
+        expected_files: serializeStringArray(scope.expectedFiles),
+        modules: serializeStringArray(scope.modules),
+        domains: serializeStringArray(scope.domains),
+        risk_tags: serializeStringArray(scope.riskTags),
+        updated_at: new Date().toISOString(),
+      });
+      return info.changes === 0 ? undefined : get(taskId);
     },
     transition(input) {
       const info = transitionStmt.run({

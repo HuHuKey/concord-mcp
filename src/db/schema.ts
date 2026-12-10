@@ -378,4 +378,83 @@ export const migrations: readonly string[] = [
   INSERT OR IGNORE INTO agent_channels (agent_id, channel_id, joined_at)
   SELECT agent_id, COALESCE(NULLIF(TRIM(channel_id), ''), 'general'), first_seen FROM agents;
   `,
+  // 025 — GitHub PR-style multi-agent task collaboration: collaborators,
+  // contributions (proposals/PRs), and structured contribution reviews.
+  // (Renumbered from 023: workspace channels/lifecycle already occupy
+  // 023/024 in existing stores, so collaboration migrates last.)
+  `
+  CREATE TABLE task_collaborators (
+    project     TEXT NOT NULL DEFAULT '',
+    task_id     TEXT NOT NULL,
+    agent_id    TEXT NOT NULL,
+    role        TEXT NOT NULL DEFAULT 'contributor',
+    branch      TEXT,
+    worktree    TEXT,
+    joined_at   TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (project, task_id, agent_id),
+    CHECK (role IN ('contributor', 'reviewer', 'maintainer')),
+    FOREIGN KEY (project, task_id) REFERENCES tasks(project, task_id)
+  );
+  CREATE INDEX idx_task_collaborators_agent
+    ON task_collaborators(project, agent_id);
+
+  CREATE TABLE task_contributions (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    project              TEXT NOT NULL DEFAULT '',
+    task_id              TEXT NOT NULL,
+    pr_number            INTEGER NOT NULL,
+    author_agent_id      TEXT NOT NULL,
+    title                TEXT NOT NULL,
+    what_changed         TEXT NOT NULL,
+    status               TEXT NOT NULL DEFAULT 'open',
+    base_version         INTEGER NOT NULL,
+    revision             INTEGER NOT NULL DEFAULT 1,
+    changed_files        TEXT NOT NULL DEFAULT '[]',
+    modules              TEXT NOT NULL DEFAULT '[]',
+    domains              TEXT NOT NULL DEFAULT '[]',
+    risk_tags            TEXT NOT NULL DEFAULT '[]',
+    tests_run            TEXT NOT NULL DEFAULT '[]',
+    decisions            TEXT NOT NULL DEFAULT '[]',
+    known_risks          TEXT NOT NULL DEFAULT '[]',
+    assumptions          TEXT NOT NULL DEFAULT '[]',
+    next_steps           TEXT NOT NULL DEFAULT '[]',
+    branch               TEXT,
+    worktree             TEXT,
+    merged_by_agent_id   TEXT,
+    merged_at            TEXT,
+    merge_commit_version INTEGER,
+    closed_by_agent_id   TEXT,
+    closed_at            TEXT,
+    close_reason         TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    CHECK (status IN ('open', 'changes_requested', 'approved', 'merged', 'closed')),
+    UNIQUE (project, task_id, pr_number),
+    FOREIGN KEY (project, task_id) REFERENCES tasks(project, task_id)
+  );
+  CREATE INDEX idx_task_contributions_task
+    ON task_contributions(project, task_id, pr_number);
+  CREATE INDEX idx_task_contributions_status
+    ON task_contributions(project, task_id, status);
+
+  CREATE TABLE task_contribution_reviews (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    project           TEXT NOT NULL DEFAULT '',
+    contribution_id   INTEGER NOT NULL REFERENCES task_contributions(id),
+    task_id           TEXT NOT NULL,
+    pr_number         INTEGER NOT NULL,
+    reviewer_agent_id TEXT NOT NULL,
+    verdict           TEXT NOT NULL,
+    comment           TEXT NOT NULL,
+    revision          INTEGER NOT NULL,
+    created_at        TEXT NOT NULL,
+    CHECK (verdict IN ('approve', 'request_changes', 'comment')),
+    FOREIGN KEY (project, task_id) REFERENCES tasks(project, task_id)
+  );
+  CREATE INDEX idx_task_contribution_reviews_contribution
+    ON task_contribution_reviews(contribution_id, id);
+  CREATE INDEX idx_task_contribution_reviews_task
+    ON task_contribution_reviews(project, task_id, pr_number);
+  `,
 ];

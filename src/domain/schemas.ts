@@ -376,3 +376,73 @@ export const archiveChannelInputShape = {
   workspace_id: workspaceIdField,
 } as const;
 export type ArchiveChannelInput = z.infer<z.ZodObject<typeof archiveChannelInputShape>>;
+const collaborateWorkActionValues = [
+  'join',
+  'leave',
+  'propose',
+  'update_proposal',
+  'review',
+  'merge',
+  'close_proposal',
+] as const;
+
+export const collaborateWorkInputShape = {
+  task_id: taskIdField,
+  action: z
+    .enum(collaborateWorkActionValues)
+    .describe(
+      '多人协作与类 GitHub PR 操作：join（加入协作）、leave（退出协作）、propose（提交变更提案/PR）、' +
+        'update_proposal（推送 PR 新修订版）、review（评审 approve/request_changes/comment）、' +
+        'merge（合并 PR 到主任务）、close_proposal（关闭或撤回 PR）',
+    ),
+  agent_id: agentIdField,
+  role: z
+    .enum(['contributor', 'reviewer', 'maintainer'])
+    .optional()
+    .describe('join 时的协作角色（默认 contributor）'),
+  pr_number: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('任务内 PR 编号（例如 1、2），用于 update_proposal、review、merge、close_proposal'),
+  title: claimMetadataField('PR 提案的简短中文标题（propose 时必填，update_proposal 时可选）').optional(),
+  what_changed: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('变更摘要与说明（中文；propose 时必填，update_proposal 时可选）'),
+  changed_files: z.array(z.string()).optional().describe('本次提案涉及的文件列表'),
+  modules: z.array(z.string()).optional().describe('本次提案涉及的模块列表'),
+  domains: z.array(z.string()).optional().describe('本次提案涉及的领域列表'),
+  risk_tags: z.array(z.string()).optional().describe('本次提案涉及的风险标签'),
+  tests_run: z.array(z.string()).optional().describe('已执行的测试命令'),
+  decisions: z.array(z.string()).optional().describe('关键决策（合并后自动写入主任务决策记录）'),
+  known_risks: z.array(z.string()).optional().describe('已知风险（中文）'),
+  assumptions: z.array(z.string()).optional().describe('前提假设（中文）'),
+  next_steps: z.array(z.string()).optional().describe('后续步骤（中文）'),
+  branch: claimMetadataField('协作者所在的 Git 分支').optional(),
+  worktree: claimMetadataField('协作者所在的 Git worktree 路径').optional(),
+  verdict: z
+    .enum(['approve', 'request_changes', 'comment'])
+    .optional()
+    .describe('review 时的评审结论：approve（批准）、request_changes（要求修改）、comment（仅评论）'),
+  comment: z.string().min(1).max(16_384).optional().describe('review 时的中文评审意见'),
+  expected_version: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('merge 时可选的乐观锁主任务版本号校验'),
+  require_approval: z
+    .boolean()
+    .optional()
+    .describe('merge 时是否要求至少 1 条有效 approve（默认 false；未解决的 request_changes 默认阻止合并）'),
+  force: z
+    .boolean()
+    .optional()
+    .describe('merge 时是否忽略未解决的 request_changes 或审批门禁强制合并（默认 false）'),
+  reason: z.string().min(1).optional().describe('close_proposal 或 merge 时的说明原因（中文）'),
+  workspace_id: workspaceIdField,
+} as const;
+export type CollaborateWorkInput = z.infer<z.ZodObject<typeof collaborateWorkInputShape>>;

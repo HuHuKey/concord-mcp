@@ -38,6 +38,13 @@ export const toolNameValues = [
   'expire_handoff',
   'close_task',
   'reopen_task',
+  'join_task',
+  'leave_task',
+  'propose_contribution',
+  'update_contribution',
+  'review_contribution',
+  'merge_contribution',
+  'close_contribution',
 ] as const;
 export type ToolName = (typeof toolNameValues)[number];
 const toolNameSchema = z.enum(toolNameValues);
@@ -648,6 +655,194 @@ export function parseAgentEndpointRow(raw: unknown): AgentEndpointRecord {
     awaitingUserSince: row.awaiting_user_since,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+// --- task collaborations (PR-style multi-agent workflow) -------------------
+
+export const collaboratorRoleValues = ['contributor', 'reviewer', 'maintainer'] as const;
+export type CollaboratorRole = (typeof collaboratorRoleValues)[number];
+const collaboratorRoleSchema = z.enum(collaboratorRoleValues);
+
+export interface TaskCollaboratorRecord {
+  taskId: string;
+  agentId: string;
+  role: CollaboratorRole;
+  branch: string | null;
+  worktree: string | null;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+const taskCollaboratorDbRowSchema = z.object({
+  task_id: z.string(),
+  agent_id: z.string(),
+  role: collaboratorRoleSchema,
+  branch: z.string().nullable(),
+  worktree: z.string().nullable(),
+  joined_at: z.string(),
+  updated_at: z.string(),
+});
+
+export function parseTaskCollaboratorRow(raw: unknown): TaskCollaboratorRecord {
+  const row = taskCollaboratorDbRowSchema.parse(raw);
+  return {
+    taskId: row.task_id,
+    agentId: row.agent_id,
+    role: row.role,
+    branch: row.branch,
+    worktree: row.worktree,
+    joinedAt: row.joined_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const contributionStatusValues = [
+  'open',
+  'changes_requested',
+  'approved',
+  'merged',
+  'closed',
+] as const;
+export type ContributionStatus = (typeof contributionStatusValues)[number];
+const contributionStatusSchema = z.enum(contributionStatusValues);
+
+export interface TaskContributionRecord {
+  id: number;
+  taskId: string;
+  prNumber: number;
+  authorAgentId: string;
+  title: string;
+  whatChanged: string;
+  status: ContributionStatus;
+  baseVersion: number;
+  revision: number;
+  changedFiles: string[];
+  modules: string[];
+  domains: string[];
+  riskTags: string[];
+  testsRun: string[];
+  decisions: string[];
+  knownRisks: string[];
+  assumptions: string[];
+  nextSteps: string[];
+  branch: string | null;
+  worktree: string | null;
+  mergedByAgentId: string | null;
+  mergedAt: string | null;
+  mergeCommitVersion: number | null;
+  closedByAgentId: string | null;
+  closedAt: string | null;
+  closeReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const taskContributionDbRowSchema = z.object({
+  id: z.number().int(),
+  task_id: z.string(),
+  pr_number: z.number().int().positive(),
+  author_agent_id: z.string(),
+  title: z.string(),
+  what_changed: z.string(),
+  status: contributionStatusSchema,
+  base_version: z.number().int().positive(),
+  revision: z.number().int().positive(),
+  changed_files: z.string(),
+  modules: z.string(),
+  domains: z.string(),
+  risk_tags: z.string(),
+  tests_run: z.string(),
+  decisions: z.string(),
+  known_risks: z.string(),
+  assumptions: z.string(),
+  next_steps: z.string(),
+  branch: z.string().nullable(),
+  worktree: z.string().nullable(),
+  merged_by_agent_id: z.string().nullable(),
+  merged_at: z.string().nullable(),
+  merge_commit_version: z.number().int().positive().nullable(),
+  closed_by_agent_id: z.string().nullable(),
+  closed_at: z.string().nullable(),
+  close_reason: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export function parseTaskContributionRow(raw: unknown): TaskContributionRecord {
+  const row = taskContributionDbRowSchema.parse(raw);
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    prNumber: row.pr_number,
+    authorAgentId: row.author_agent_id,
+    title: row.title,
+    whatChanged: row.what_changed,
+    status: row.status,
+    baseVersion: row.base_version,
+    revision: row.revision,
+    changedFiles: parseStringArray(row.changed_files),
+    modules: parseStringArray(row.modules),
+    domains: parseStringArray(row.domains),
+    riskTags: parseStringArray(row.risk_tags),
+    testsRun: parseStringArray(row.tests_run),
+    decisions: parseStringArray(row.decisions),
+    knownRisks: parseStringArray(row.known_risks),
+    assumptions: parseStringArray(row.assumptions),
+    nextSteps: parseStringArray(row.next_steps),
+    branch: row.branch,
+    worktree: row.worktree,
+    mergedByAgentId: row.merged_by_agent_id,
+    mergedAt: row.merged_at,
+    mergeCommitVersion: row.merge_commit_version,
+    closedByAgentId: row.closed_by_agent_id,
+    closedAt: row.closed_at,
+    closeReason: row.close_reason,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const contributionReviewVerdictValues = ['approve', 'request_changes', 'comment'] as const;
+export type ContributionReviewVerdict = (typeof contributionReviewVerdictValues)[number];
+const contributionReviewVerdictSchema = z.enum(contributionReviewVerdictValues);
+
+export interface TaskContributionReviewRecord {
+  id: number;
+  contributionId: number;
+  taskId: string;
+  prNumber: number;
+  reviewerAgentId: string;
+  verdict: ContributionReviewVerdict;
+  comment: string;
+  revision: number;
+  createdAt: string;
+}
+
+const taskContributionReviewDbRowSchema = z.object({
+  id: z.number().int(),
+  contribution_id: z.number().int(),
+  task_id: z.string(),
+  pr_number: z.number().int().positive(),
+  reviewer_agent_id: z.string(),
+  verdict: contributionReviewVerdictSchema,
+  comment: z.string(),
+  revision: z.number().int().positive(),
+  created_at: z.string(),
+});
+
+export function parseTaskContributionReviewRow(raw: unknown): TaskContributionReviewRecord {
+  const row = taskContributionReviewDbRowSchema.parse(raw);
+  return {
+    id: row.id,
+    contributionId: row.contribution_id,
+    taskId: row.task_id,
+    prNumber: row.pr_number,
+    reviewerAgentId: row.reviewer_agent_id,
+    verdict: row.verdict,
+    comment: row.comment,
+    revision: row.revision,
+    createdAt: row.created_at,
   };
 }
 

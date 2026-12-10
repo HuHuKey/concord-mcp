@@ -26,6 +26,10 @@ import {
   createTaskUpdateRepository,
   type TaskUpdateRepository,
 } from './repositories/task-updates.js';
+import {
+  createTaskCollaborationRepository,
+  type TaskCollaborationRepository,
+} from './repositories/task-collaborations.js';
 import { createTaskRepository, type TaskRepository } from './repositories/tasks.js';
 
 export type { ConcordDatabase } from './connection.js';
@@ -36,6 +40,13 @@ export { createTaskRepository } from './repositories/tasks.js';
 export type { NewHandoff, HandoffRepository } from './repositories/handoffs.js';
 export type { NewReview, ReviewRepository } from './repositories/reviews.js';
 export type { NewTaskUpdate, TaskUpdateRepository } from './repositories/task-updates.js';
+export type {
+  NewContributionReview,
+  NewTaskContribution,
+  TaskCollaborationRepository,
+  UpdateContributionRevision,
+  UpsertCollaborator,
+} from './repositories/task-collaborations.js';
 export type { NewEvent, EventRepository } from './repositories/events.js';
 export type {
   NewOwnershipEvent,
@@ -75,6 +86,12 @@ export type {
   AgentMessageStatus,
   AgentMessageErrorCode,
   AgentMessageEventRecord,
+  CollaboratorRole,
+  TaskCollaboratorRecord,
+  ContributionStatus,
+  TaskContributionRecord,
+  ContributionReviewVerdict,
+  TaskContributionReviewRecord,
 } from './rows.js';
 
 /** The full set of Concord repositories bound to one database. */
@@ -95,6 +112,7 @@ export interface Repositories {
   agentMessages: AgentMessageRepository;
   sessionBindings: SessionBindingRepository;
   ownershipEvents: OwnershipEventRepository;
+  collaborations: TaskCollaborationRepository;
   search: SearchRepository;
 }
 
@@ -117,6 +135,7 @@ export function createRepositories(
     agentMessages: createAgentMessageRepository(db, project),
     sessionBindings: createSessionBindingRepository(db),
     ownershipEvents: createOwnershipEventRepository(db, project),
+    collaborations: createTaskCollaborationRepository(db, project),
     search: createSearchRepository(db, project),
   };
 }
