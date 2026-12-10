@@ -1,15 +1,19 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import type { Command } from '@commander-js/extra-typings';
 
 import { concordDir, resolveRepoRoot } from '../../config/paths.js';
 import {
+  buildLaunchPlan,
   composeSession,
   loadTemplateCatalog,
   scaffoldTemplatesDirectory,
   validateTemplateCatalog,
   type ComposedSession,
+  type LaunchLayout,
+  type LaunchPlan,
   type RecipeSlotBinding,
   type TemplateCatalog,
   type TopicSpec,
@@ -220,6 +224,35 @@ function writeComposedDirectory(outDir: string, composed: ComposedSession): stri
   return written;
 }
 
+function parseLaunchLayout(raw: string): LaunchLayout {
+  if (raw === 'windows' || raw === 'tiled' || raw === 'main-vertical') {
+    return raw;
+  }
+  throw new Error(
+    `Invalid --layout "${raw}". Expected one of: windows, tiled, main-vertical.`,
+  );
+}
+
+export function writeLaunchBundle(
+  outDir: string,
+  composed: ComposedSession,
+  plan: LaunchPlan,
+): { readonly written: readonly string[]; readonly launchScriptPath: string; readonly teardownScriptPath: string } {
+  const targetDir = resolve(outDir);
+  const written = writeComposedDirectory(targetDir, composed);
+  const launchScriptPath = join(targetDir, 'launch.sh');
+  const teardownScriptPath = join(targetDir, 'teardown.sh');
+  writeFileSync(launchScriptPath, plan.launchScript, 'utf8');
+  chmodSync(launchScriptPath, 0o755);
+  writeFileSync(teardownScriptPath, plan.teardownScript, 'utf8');
+  chmodSync(teardownScriptPath, 0o755);
+  return {
+    written: [...written, launchScriptPath, teardownScriptPath],
+    launchScriptPath,
+    teardownScriptPath,
+  };
+}
+
 export function registerComposeCommand(program: Command): void {
   const compose = program
     .command('compose')
@@ -373,6 +406,125 @@ export function registerComposeCommand(program: Command): void {
       }
 
       process.stdout.write(formatComposedText(composed, options.onlySlot));
+    });
+
+  compose
+    .command('launch')
+    .description('生成多智能体编队的一键 tmux + git worktree 启动脚本（可选直接执行）')
+    .argument('[recipe]', '可选配方 ID 或 YAML 文件路径（也可完全通过命令行参数自由拼装）')
+    .option('--formation <id>', '指定或覆盖协作拓扑 ID')
+    .option('--topic <idOrFile>', '指定或覆盖话题模板 ID 或 YAML 文件路径')
+    .option('--topic-title <title>', '内联指定或覆盖议题标题')
+    .option('--goal <text>', '内联指定或覆盖核心目标')
+    .option('--task-prefix <prefix>', '内联指定或覆盖任务 ID 前缀')
+    .option('--deliverable <text>', '内联指定或覆盖交付标准')
+    .option('--context <ref>', '追加必读上下文路径或 URI（可重复传入）', collectValues, [])
+    .option('--frozen <path>', '追加禁止修改的冻结路径（可重复传入）', collectValues, [])
+    .option('--slot <spec>', '为槽位指定角色与可选别名：<slot>=<role>[:<alias>]（可重复）', collectValues, [])
+    .option('--bind <spec>', '将槽位绑定到具体 ACP 执行端：<slot>=<acp>（可重复）', collectValues, [])
+    .option('--slot-files <spec>', '为读写槽位声明预期修改文件：<slot>=<f1,f2>（可重复）', collectValues, [])
+    .option('--max-rounds <n>', '覆盖最大交锋轮次')
+    .option('--include-optional', '启用拓扑中的所有可选槽位', false)
+    .option('--allow-overlap', '允许多个读写槽位认领重叠文件（仅报告警告）', false)
+    .option('--channel <id>', '为所有槽位注入的 CONCORD_CHANNEL_ID（默认取话题 ID）')
+    .option('--session <name>', 'tmux 会话名称（默认自动按拓扑与频道生成）')
+    .option('--layout <layout>', 'tmux 布局：windows | tiled | main-vertical', 'windows')
+    .option('--no-worktrees', '禁用 git worktree 隔离，所有槽位共享主工作目录')
+    .option('--base-ref <ref>', '新建 worktree 分支的基线 Git Ref', 'HEAD')
+    .option('--out-dir <dir>', '将 launch.sh、teardown.sh、manifest.json 与各槽位提示词写入目录')
+    .option('--execute', '导出脚本后立即执行以拉起 tmux 编队', false)
+    .option('--templates-dir <dir>', '额外高优先级自定义模板目录')
+    .option('--json', '以 JSON 格式输出启动计划与脚本文本', false)
+    .action((recipeArg, options) => {
+      const repoRoot = resolveRepoRoot(process.cwd(), process.env);
+      const catalog = loadTemplateCatalog({ repoRoot, customDir: options.templatesDir });
+      const slotOverrides: Record<string, RecipeSlotBinding> = {};
+      parseSlotAssignments(options.slot, slotOverrides);
+      parseAcpBindings(options.bind, slotOverrides);
+      parseSlotFileAssignments(options.slotFiles, slotOverrides);
+
+      const inlineTopic: Partial<TopicSpec> = {
+        ...(options.topicTitle === undefined ? {} : { title: options.topicTitle }),
+        ...(options.goal === undefined ? {} : { goal: options.goal }),
+        ...(options.taskPrefix === undefined ? {} : { task_prefix: options.taskPrefix }),
+        ...(options.deliverable === undefined ? {} : { deliverable: options.deliverable }),
+        ...(options.context.length === 0 ? {} : { context_refs: options.context }),
+        ...(options.frozen.length === 0 ? {} : { frozen_paths: options.frozen }),
+      };
+
+      const parsedRounds =
+        options.maxRounds === undefined ? undefined : Number.parseInt(options.maxRounds, 10);
+      if (parsedRounds !== undefined && (!Number.isInteger(parsedRounds) || parsedRounds < 1)) {
+        throw new Error(
+          `Invalid --max-rounds "${String(options.maxRounds)}". Must be a positive integer.`,
+        );
+      }
+
+      const composed = composeSession(catalog, {
+        recipeIdOrPath: recipeArg,
+        formationId: options.formation,
+        topicIdOrPath: options.topic,
+        ...(Object.keys(inlineTopic).length === 0 ? {} : { inlineTopic }),
+        maxRounds: parsedRounds,
+        ...(options.includeOptional ? { includeOptionalSlots: true } : {}),
+        allowFileOverlap: options.allowOverlap,
+        ...(Object.keys(slotOverrides).length === 0 ? {} : { slotOverrides }),
+      });
+
+      const plan = buildLaunchPlan(composed, {
+        channelId: options.channel,
+        sessionName: options.session,
+        layout: parseLaunchLayout(options.layout),
+        worktrees: options.worktrees,
+        baseRef: options.baseRef,
+      });
+
+      if (options.outDir !== undefined || options.execute) {
+        const targetDir =
+          options.outDir ?? join(concordDir(repoRoot), 'sessions', plan.sessionName);
+        const bundle = writeLaunchBundle(targetDir, composed, plan);
+        if (options.execute) {
+          const result = spawnSync('bash', [bundle.launchScriptPath], {
+            cwd: repoRoot,
+            stdio: 'inherit',
+          });
+          if (result.status !== null && result.status !== 0) {
+            process.exitCode = result.status;
+          }
+          return;
+        }
+        if (options.json) {
+          process.stdout.write(
+            `${JSON.stringify({ written: bundle.written, launchScriptPath: bundle.launchScriptPath, teardownScriptPath: bundle.teardownScriptPath, plan }, null, 2)}
+`,
+          );
+          return;
+        }
+        process.stdout.write(
+          `Exported launch bundle (${String(bundle.written.length)} files) to ${resolve(targetDir)}:
+`,
+        );
+        for (const file of bundle.written) {
+          process.stdout.write(`  ${file}
+`);
+        }
+        process.stdout.write(`
+Run to start:
+  bash ${bundle.launchScriptPath}
+`);
+        process.stdout.write(`Run to stop:
+  bash ${bundle.teardownScriptPath}
+`);
+        return;
+      }
+
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify(plan, null, 2)}
+`);
+        return;
+      }
+
+      process.stdout.write(plan.launchScript);
     });
 
   compose
