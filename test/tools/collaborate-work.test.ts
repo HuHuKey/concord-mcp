@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { buildStatus } from '../../src/artifacts/work-state-view.js';
 import { createRepositories, openDatabase, type ConcordDatabase } from '../../src/db/index.js';
@@ -410,14 +411,9 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
         name: 'inspect_work',
         arguments: { task_id: 'TASK-MCP-PR' },
       });
-      const firstContent: unknown = Array.isArray(inspectRes.content) ? inspectRes.content[0] : undefined;
-      const text =
-        firstContent !== null &&
-        typeof firstContent === 'object' &&
-        'text' in firstContent &&
-        typeof firstContent.text === 'string'
-          ? firstContent.text
-          : '';
+      const mcpContentSchema = z.array(z.object({ text: z.string().optional() }));
+      const parsedContent = mcpContentSchema.safeParse(inspectRes.content);
+      const text = parsedContent.success ? (parsedContent.data[0]?.text ?? '') : '';
       expect(text).toContain('1 collaborator(s)');
       expect(text).toContain('1 PR(s)');
     } finally {
