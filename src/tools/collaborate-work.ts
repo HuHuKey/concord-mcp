@@ -175,14 +175,18 @@ function ensureCollaboratorRole(
  * Each reviewer's latest decisive verdict (`approve` or `request_changes`)
  * determines their current stance.
  */
-const ZERO_FAIL_RE = /\b0\s+(?:failed|failures?|errors?)\b/i;
+const ZERO_FAIL_RE =
+  /\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)/gi;
+const FILE_PATH_RE =
+  /(?:[\w.@~-]+\/[\w./@-]+|\b[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|cpp|cc|c|h|hpp)\b)/gi;
 const TEST_FAIL_RE =
   /\b(?:fail|failed|failure|error|errored|broken|crashed|timeout|timed\s+out)\b|(?:失败|未通过|报错|异常|超时)/i;
 
 /**
  * Evaluate whether a PR's `tests_run` entries satisfy the Merge Gate.
  * Rejects empty lists (`missing`) or entries containing failure signals (`failed`),
- * while tolerating summary lines such as "42 passed, 0 failed".
+ * while tolerating summary lines such as "42 passed, 0 failed, 0 errors" and
+ * file paths containing words like `error-handling.test.ts` or `timeout.py`.
  */
 export function evaluatePrTestGate(testsRun: readonly string[]): PrTestGateSummary {
   const cleaned = testsRun.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
@@ -197,7 +201,7 @@ export function evaluatePrTestGate(testsRun: readonly string[]): PrTestGateSumma
   }
   const failingEntries: string[] = [];
   for (const entry of cleaned) {
-    const scrubbed = entry.replace(ZERO_FAIL_RE, '');
+    const scrubbed = entry.replace(FILE_PATH_RE, ' ').replace(ZERO_FAIL_RE, ' ');
     if (TEST_FAIL_RE.test(scrubbed)) {
       failingEntries.push(entry);
     }

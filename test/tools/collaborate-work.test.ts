@@ -422,6 +422,9 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
     expect(evaluatePrTestGate([]).status).toBe('missing');
     expect(evaluatePrTestGate(['vitest run: 24 passed, 0 failed']).status).toBe('passed');
     expect(evaluatePrTestGate(['pytest tests/ -q (0 errors)']).status).toBe('passed');
+    expect(evaluatePrTestGate(['Ran 20 tests: 0 errors, 0 failed']).status).toBe('passed');
+    expect(evaluatePrTestGate(['vitest run test/error-handling.test.ts: 12 passed, failed=0']).status).toBe('passed');
+    expect(evaluatePrTestGate(['pytest tests/error/test_timeout.py -> 1 failed, 5 passed']).status).toBe('failed');
     const failed = evaluatePrTestGate(['vitest: 12 passed, 2 failed']);
     expect(failed.status).toBe('failed');
     expect(failed.failingEntries).toHaveLength(1);
