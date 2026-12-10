@@ -435,6 +435,10 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
     const failed = evaluatePrTestGate(['vitest: 12 passed, 2 failed']);
     expect(failed.status).toBe('failed');
     expect(failed.failingEntries).toHaveLength(1);
+    expect(evaluatePrTestGate(['pytest: 3 failures']).status).toBe('failed');
+    expect(evaluatePrTestGate(['vitest: failing tests: 2']).status).toBe('failed');
+    expect(evaluatePrTestGate(['command exited with code 1']).status).toBe('failed');
+    expect(evaluatePrTestGate(['error-handling hooks: 3 passed']).status).toBe('passed');
   });
 
   it('enforces require_tests merge gate and allows override with force: true', () => {
@@ -492,7 +496,7 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
       }),
     ).toThrow(/tests_run|测试/);
 
-    // Update proposal with passing test -> merge gate passes
+    // Latest revision's tests_run replaces prior evidence; a passing rerun clears the gate.
     const updated = handleCollaborateWork(repos, {
       task_id: 'TASK-GATE-1',
       action: 'update_proposal',
@@ -570,5 +574,108 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
     expect(pending).toHaveLength(1);
     expect(pending[0]?.content).toContain('[文件冲突预警]');
     expect(pending[0]?.content).toContain('TASK-OV-2');
+  });
+
+  it('propagates task.channelId to all collaboration event records', () => {
+    const repos = setupRepos();
+
+    handleStartWork(repos, {
+      task_id: 'TASK-CH-1',
+      title: '独立频道协作事件归属验证',
+      kind: 'codex',
+      agent_id: 'codex:owner',
+      channel_id: 'research-lab',
+    });
+    handleRegisterAgent(repos, {
+      agent_id: 'claude:worker',
+      kind: 'claude-code',
+      channel_id: 'research-lab',
+    });
+    handleRegisterAgent(repos, {
+      agent_id: 'gemini:reviewer',
+      kind: 'gemini',
+      channel_id: 'research-lab',
+    });
+
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'join',
+      agent_id: 'claude:worker',
+      role: 'contributor',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: 'PR #1',
+      what_changed: 'initial draft',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'update_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 1,
+      what_changed: 'rev 2',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'review',
+      agent_id: 'gemini:reviewer',
+      pr_number: 1,
+      verdict: 'approve',
+      comment: 'LGTM',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'merge',
+      agent_id: 'codex:owner',
+      pr_number: 1,
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: 'PR #2',
+      what_changed: 'to close',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'close_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 2,
+      reason: 'superseded',
+    });
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-CH-1',
+      action: 'leave',
+      agent_id: 'claude:worker',
+    });
+
+    const collabTools = new Set([
+      'join_task',
+      'propose_contribution',
+      'update_contribution',
+      'review_contribution',
+      'merge_contribution',
+      'close_contribution',
+      'leave_task',
+    ]);
+    const collabEvents = repos.events
+      .listByTask('TASK-CH-1')
+      .filter((event) => collabTools.has(event.tool));
+
+    expect(collabEvents.map((event) => event.tool)).toEqual([
+      'join_task',
+      'propose_contribution',
+      'update_contribution',
+      'review_contribution',
+      'merge_contribution',
+      'propose_contribution',
+      'close_contribution',
+      'leave_task',
+    ]);
+    for (const event of collabEvents) {
+      expect(event.channelId).toBe('research-lab');
+    }
   });
 });

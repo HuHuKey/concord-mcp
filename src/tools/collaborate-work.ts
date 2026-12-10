@@ -176,11 +176,12 @@ function ensureCollaboratorRole(
  * determines their current stance.
  */
 const ZERO_FAIL_RE =
-  /\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)/gi;
+  /\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)|(?:失败|报错|异常)\s*已?(?:修复|解决|清零)|\b(?:failures?|failing)\s+(?:were\s+)?(?:all\s+)?(?:fixed|resolved|cleared)\b/gi;
 const FILE_PATH_RE =
   /(?:[\w.@~-]+\/[\w./@-]+|\b[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|cpp|cc|c|h|hpp)\b)/gi;
 const TEST_FAIL_RE =
-  /\b(?:fail|failed|failure|error|errored|broken|crashed|timeout|timed\s+out)\b|(?:失败|未通过|报错|异常|超时)/i;
+  /\b(?:fails?|failed|failures?|failing|error|errored|broken|crashed|timeout|timed\s+out|panic)\b|exit(?:ed)?(?:\s+(?:with\s+)?code)?\s*[1-9]\d*|\bnon-zero\b|[✗✘✖]|(?:失败|未通过|报错|异常|超时)/i;
+const HYPHEN_NOISE_RE = /\b(?:error|timeout|failure|fail)-[\w-]+\b/gi;
 
 /**
  * Evaluate whether a PR's `tests_run` entries satisfy the Merge Gate.
@@ -201,7 +202,10 @@ export function evaluatePrTestGate(testsRun: readonly string[]): PrTestGateSumma
   }
   const failingEntries: string[] = [];
   for (const entry of cleaned) {
-    const scrubbed = entry.replace(FILE_PATH_RE, ' ').replace(ZERO_FAIL_RE, ' ');
+    const scrubbed = entry
+      .replace(FILE_PATH_RE, ' ')
+      .replace(HYPHEN_NOISE_RE, ' ')
+      .replace(ZERO_FAIL_RE, ' ');
     if (TEST_FAIL_RE.test(scrubbed)) {
       failingEntries.push(entry);
     }
@@ -235,15 +239,24 @@ function detectFileOverlapsForTask(
     .list()
     .filter((other) => other.taskId !== task.taskId && CLAIMED_STATUSES.has(other.status));
   if (activeOthers.length === 0) return [];
+  const enrichedOthers = activeOthers.map((other) => {
+    const openPrFiles = repos.collaborations
+      .listContributions(other.taskId)
+      .filter((contribution) => !TERMINAL_CONTRIBUTION_STATUSES.has(contribution.status))
+      .flatMap((contribution) => contribution.changedFiles);
+    return openPrFiles.length === 0
+      ? other
+      : { ...other, expectedFiles: mergeUnique(other.expectedFiles, openPrFiles) };
+  });
   const syntheticTask: TaskRecord = {
     ...task,
     expectedFiles: mergeUnique(task.expectedFiles, candidateFiles),
   };
   const pathsFromCheckout = resolvePathsFromCheckout(repos.checkoutRoot, [
     syntheticTask.expectedFiles,
-    ...activeOthers.map((other) => other.expectedFiles),
+    ...enrichedOthers.map((other) => other.expectedFiles),
   ]);
-  return detectOverlaps(syntheticTask, activeOthers, 0, {
+  return detectOverlaps(syntheticTask, enrichedOthers, 0, {
     platform: process.platform,
     pathsFromCheckout,
   });
@@ -286,24 +299,44 @@ function notifyCoordinatorOfOverlaps(
     '请主控 Agent 协调修改顺序或拆分接口边界，避免多人改崩同一模块。',
   ].join('\n');
 
-  repos.agentMessages.create({
-    messageId: `msg_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
-    channelId: opts.task.channelId,
-    taskId: opts.task.taskId,
-    senderAgentId: opts.actorAgentId,
-    recipientAgentId: recipient,
-    replyToMessageId: null,
-    content,
-    expectsReply: false,
-    idempotencyKey,
-  });
-  repos.events.record({
-    taskId: opts.task.taskId,
-    tool: 'overlap_coordinator_alert',
-    status: 'success',
-    detail: `PR #${String(opts.prNumber)} -> ${recipient} (${String(opts.overlaps.length)} overlaps)`,
-  });
+  try {
+    repos.agentMessages.create({
+      messageId: `msg_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      channelId: opts.task.channelId,
+      taskId: opts.task.taskId,
+      senderAgentId: opts.actorAgentId,
+      recipientAgentId: recipient,
+      replyToMessageId: null,
+      content,
+      expectsReply: false,
+      idempotencyKey,
+    });
+  } catch {
+    return null;
+  }
+  try {
+    repos.events.record({
+      taskId: opts.task.taskId,
+      channelId: opts.task.channelId,
+      tool: 'overlap_coordinator_alert',
+      status: 'success',
+      detail: `PR #${String(opts.prNumber)} -> ${recipient} (${String(opts.overlaps.length)} overlaps)`,
+    });
+  } catch {
+    // Alert already delivered; the audit event is best-effort.
+  }
   return recipient;
+}
+
+function notifyCoordinatorOfOverlapsBestEffort(
+  repos: Repositories,
+  opts: Parameters<typeof notifyCoordinatorOfOverlaps>[1],
+): string | null {
+  try {
+    return notifyCoordinatorOfOverlaps(repos, opts);
+  } catch {
+    return null;
+  }
 }
 
 export function summarizeContributionReviews(
@@ -381,6 +414,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'join_task',
           status: 'success',
           detail: `${input.agent_id} (${role})`,
@@ -399,6 +433,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'leave_task',
           status: 'success',
           detail: input.agent_id,
@@ -445,6 +480,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'propose_contribution',
           status: 'success',
           detail: `PR #${String(contribution.prNumber)} by ${input.agent_id}`,
@@ -454,7 +490,7 @@ export function handleCollaborateWork(
         const coordinatorNotified =
           input.notify_coordinator === false
             ? null
-            : notifyCoordinatorOfOverlaps(repos, {
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
                 actorAgentId: input.agent_id,
                 task: updatedTask,
                 prNumber: contribution.prNumber,
@@ -534,6 +570,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'update_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} rev ${String(updated.revision)}`,
@@ -544,7 +581,7 @@ export function handleCollaborateWork(
         const coordinatorNotified =
           input.notify_coordinator === false
             ? null
-            : notifyCoordinatorOfOverlaps(repos, {
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
                 actorAgentId: input.agent_id,
                 task: updatedTask,
                 prNumber: updated.prNumber,
@@ -597,6 +634,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'review_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} ${verdict} by ${input.agent_id}`,
@@ -730,6 +768,7 @@ export function handleCollaborateWork(
         });
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'merge_contribution',
           status: 'success',
           detail: `PR #${String(existing.prNumber)} -> v${String(updatedTask.version)}`,
@@ -751,7 +790,7 @@ export function handleCollaborateWork(
         const coordinatorNotified =
           input.notify_coordinator === false
             ? null
-            : notifyCoordinatorOfOverlaps(repos, {
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
                 actorAgentId: input.agent_id,
                 task: updatedTask,
                 prNumber: mergedContribution.prNumber,
@@ -799,6 +838,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'close_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} closed by ${input.agent_id}`,
