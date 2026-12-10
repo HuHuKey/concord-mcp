@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type {
   CollaboratorRole,
   ContributionStatus,
@@ -12,12 +14,24 @@ import { CLAIMED_STATUSES, detectOverlaps, type OverlapWarning } from '../domain
 import type { CollaborateWorkInput } from '../domain/schemas.js';
 import { resolvePathsFromCheckout } from '../workspaces/overlap-paths.js';
 
+export type PrTestGateStatus = 'passed' | 'missing' | 'failed';
+
+export interface PrTestGateSummary {
+  status: PrTestGateStatus;
+  testCount: number;
+  passingCount: number;
+  failingEntries: string[];
+  reason: string | null;
+}
+
 export interface ContributionReviewSummary {
   approvedBy: string[];
   changesRequestedBy: string[];
   commentedBy: string[];
   reviewCount: number;
   mergeable: boolean;
+  mergeGateReady: boolean;
+  testGate: PrTestGateSummary;
   blockingReasons: string[];
 }
 
@@ -45,6 +59,8 @@ export type CollaborateWorkResult =
       task: TaskRecord;
       contribution: TaskContributionRecord;
       reviewSummary: ContributionReviewSummary;
+      overlaps: OverlapWarning[];
+      coordinatorNotified: string | null;
     }
   | {
       action: 'review';
@@ -60,6 +76,7 @@ export type CollaborateWorkResult =
       reviewSummary: ContributionReviewSummary;
       scopeAdded: string[];
       overlaps: OverlapWarning[];
+      coordinatorNotified: string | null;
       recordedUpdates: TaskUpdateRecord[];
     }
   | {
@@ -158,6 +175,170 @@ function ensureCollaboratorRole(
  * Each reviewer's latest decisive verdict (`approve` or `request_changes`)
  * determines their current stance.
  */
+const ZERO_FAIL_RE =
+  /\b(?:0\s+(?:failed|failures?|errors?|err)|(?:failed|failures?|errors?)\s*[:=]\s*0)\b|0\s*(?:个)?(?:失败|报错|异常)|(?:失败|报错|异常)\s*已?(?:修复|解决|清零)|\b(?:failures?|failing)\s+(?:were\s+)?(?:all\s+)?(?:fixed|resolved|cleared)\b/gi;
+const FILE_PATH_RE =
+  /(?:[\w.@~-]+\/[\w./@-]+|\b[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|rb|cpp|cc|c|h|hpp)\b)/gi;
+const TEST_FAIL_RE =
+  /\b(?:fails?|failed|failures?|failing|error|errored|broken|crashed|timeout|timed\s+out|panic)\b|exit(?:ed)?(?:\s+(?:with\s+)?code)?\s*[1-9]\d*|\bnon-zero\b|[✗✘✖]|(?:失败|未通过|报错|异常|超时)/i;
+const HYPHEN_NOISE_RE = /\b(?:error|timeout|failure|fail)-[\w-]+\b/gi;
+
+/**
+ * Evaluate whether a PR's `tests_run` entries satisfy the Merge Gate.
+ * Rejects empty lists (`missing`) or entries containing failure signals (`failed`),
+ * while tolerating summary lines such as "42 passed, 0 failed, 0 errors" and
+ * file paths containing words like `error-handling.test.ts` or `timeout.py`.
+ */
+export function evaluatePrTestGate(testsRun: readonly string[]): PrTestGateSummary {
+  const cleaned = testsRun.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  if (cleaned.length === 0) {
+    return {
+      status: 'missing',
+      testCount: 0,
+      passingCount: 0,
+      failingEntries: [],
+      reason: 'PR 尚未附带 tests_run 测试通过凭证。',
+    };
+  }
+  const failingEntries: string[] = [];
+  for (const entry of cleaned) {
+    const scrubbed = entry
+      .replace(FILE_PATH_RE, ' ')
+      .replace(HYPHEN_NOISE_RE, ' ')
+      .replace(ZERO_FAIL_RE, ' ');
+    if (TEST_FAIL_RE.test(scrubbed)) {
+      failingEntries.push(entry);
+    }
+  }
+  const passingCount = cleaned.length - failingEntries.length;
+  if (failingEntries.length > 0) {
+    return {
+      status: 'failed',
+      testCount: cleaned.length,
+      passingCount,
+      failingEntries,
+      reason: `PR 测试记录包含失败项：${failingEntries.slice(0, 2).join('；')}`,
+    };
+  }
+  return {
+    status: 'passed',
+    testCount: cleaned.length,
+    passingCount,
+    failingEntries: [],
+    reason: null,
+  };
+}
+
+function detectFileOverlapsForTask(
+  repos: Repositories,
+  task: TaskRecord,
+  candidateFiles: readonly string[],
+): OverlapWarning[] {
+  if (candidateFiles.length === 0) return [];
+  const activeOthers = repos.tasks
+    .list()
+    .filter((other) => other.taskId !== task.taskId && CLAIMED_STATUSES.has(other.status));
+  if (activeOthers.length === 0) return [];
+  const enrichedOthers = activeOthers.map((other) => {
+    const openPrFiles = repos.collaborations
+      .listContributions(other.taskId)
+      .filter((contribution) => !TERMINAL_CONTRIBUTION_STATUSES.has(contribution.status))
+      .flatMap((contribution) => contribution.changedFiles);
+    return openPrFiles.length === 0
+      ? other
+      : { ...other, expectedFiles: mergeUnique(other.expectedFiles, openPrFiles) };
+  });
+  const syntheticTask: TaskRecord = {
+    ...task,
+    expectedFiles: mergeUnique(task.expectedFiles, candidateFiles),
+  };
+  const pathsFromCheckout = resolvePathsFromCheckout(repos.checkoutRoot, [
+    syntheticTask.expectedFiles,
+    ...enrichedOthers.map((other) => other.expectedFiles),
+  ]);
+  return detectOverlaps(syntheticTask, enrichedOthers, 0, {
+    platform: process.platform,
+    pathsFromCheckout,
+  });
+}
+
+function notifyCoordinatorOfOverlaps(
+  repos: Repositories,
+  opts: {
+    actorAgentId: string;
+    task: TaskRecord;
+    prNumber: number;
+    revision: number;
+    stage: 'propose' | 'update_proposal' | 'merge';
+    overlaps: readonly OverlapWarning[];
+  },
+): string | null {
+  if (opts.overlaps.length === 0) return null;
+  const overlapOwnerIds = opts.overlaps.flatMap((o) => {
+    const otherTask = repos.tasks.get(o.taskId);
+    return [otherTask?.assignedAgentId, otherTask?.agentId];
+  });
+  const candidateTargets = [
+    opts.task.assignedAgentId,
+    opts.task.agentId,
+    ...overlapOwnerIds,
+  ].filter((id): id is string => Boolean(id && id !== opts.actorAgentId));
+  const recipient = candidateTargets.find((id) => repos.agents.get(id) !== undefined);
+  if (!recipient) return null;
+
+  const idempotencyKey = `overlap:${opts.task.taskId}:pr${String(opts.prNumber)}:rev${String(opts.revision)}:${opts.stage}`;
+  const existing = repos.agentMessages.getByIdempotency(opts.actorAgentId, idempotencyKey);
+  if (existing !== undefined) return recipient;
+
+  const conflictLines = opts.overlaps
+    .slice(0, 5)
+    .map((o) => `- ${o.taskId} (${o.title}): ${o.reasons.join('; ')}`);
+  const content = [
+    `[文件冲突预警] 任务 ${opts.task.taskId} 的 PR #${String(opts.prNumber)} (${opts.stage}) 触碰了并行任务正在修改的文件：`,
+    ...conflictLines,
+    '请主控 Agent 协调修改顺序或拆分接口边界，避免多人改崩同一模块。',
+  ].join('\n');
+
+  try {
+    repos.agentMessages.create({
+      messageId: `msg_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      channelId: opts.task.channelId,
+      taskId: opts.task.taskId,
+      senderAgentId: opts.actorAgentId,
+      recipientAgentId: recipient,
+      replyToMessageId: null,
+      content,
+      expectsReply: false,
+      idempotencyKey,
+    });
+  } catch {
+    return null;
+  }
+  try {
+    repos.events.record({
+      taskId: opts.task.taskId,
+      channelId: opts.task.channelId,
+      tool: 'overlap_coordinator_alert',
+      status: 'success',
+      detail: `PR #${String(opts.prNumber)} -> ${recipient} (${String(opts.overlaps.length)} overlaps)`,
+    });
+  } catch {
+    // Alert already delivered; the audit event is best-effort.
+  }
+  return recipient;
+}
+
+function notifyCoordinatorOfOverlapsBestEffort(
+  repos: Repositories,
+  opts: Parameters<typeof notifyCoordinatorOfOverlaps>[1],
+): string | null {
+  try {
+    return notifyCoordinatorOfOverlaps(repos, opts);
+  } catch {
+    return null;
+  }
+}
+
 export function summarizeContributionReviews(
   contribution: TaskContributionRecord,
   reviews: readonly TaskContributionReviewRecord[],
@@ -190,13 +371,17 @@ export function summarizeContributionReviews(
     blockingReasons.push(`Changes requested by: ${changesRequestedBy.join(', ')}.`);
   }
 
+  const testGate = evaluatePrTestGate(contribution.testsRun);
+  const mergeable =
+    !TERMINAL_CONTRIBUTION_STATUSES.has(contribution.status) && changesRequestedBy.length === 0;
   return {
     approvedBy,
     changesRequestedBy,
     commentedBy: [...commenters],
     reviewCount: reviews.length,
-    mergeable:
-      !TERMINAL_CONTRIBUTION_STATUSES.has(contribution.status) && changesRequestedBy.length === 0,
+    mergeable,
+    mergeGateReady: mergeable && testGate.status === 'passed',
+    testGate,
     blockingReasons,
   };
 }
@@ -301,11 +486,25 @@ export function handleCollaborateWork(
           detail: `PR #${String(contribution.prNumber)} by ${input.agent_id}`,
         });
         repos.agents.recordActivity(input.agent_id);
+        const overlaps = detectFileOverlapsForTask(repos, updatedTask, contribution.changedFiles);
+        const coordinatorNotified =
+          input.notify_coordinator === false
+            ? null
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
+                actorAgentId: input.agent_id,
+                task: updatedTask,
+                prNumber: contribution.prNumber,
+                revision: contribution.revision,
+                stage: 'propose',
+                overlaps,
+              });
         return {
           action: 'propose',
           task: updatedTask,
           contribution,
           reviewSummary: summarizeContributionReviews(contribution, []),
+          overlaps,
+          coordinatorNotified,
         };
       }
 
@@ -348,9 +547,7 @@ export function handleCollaborateWork(
               ? existing.riskTags
               : mergeUnique(existing.riskTags, input.risk_tags),
           testsRun:
-            input.tests_run === undefined
-              ? existing.testsRun
-              : mergeUnique(existing.testsRun, input.tests_run),
+            input.tests_run === undefined ? existing.testsRun : mergeUnique([], input.tests_run),
           decisions:
             input.decisions === undefined
               ? existing.decisions
@@ -380,11 +577,25 @@ export function handleCollaborateWork(
         });
         repos.agents.recordActivity(input.agent_id);
         const reviews = repos.collaborations.listReviews(updated.id);
+        const overlaps = detectFileOverlapsForTask(repos, updatedTask, updated.changedFiles);
+        const coordinatorNotified =
+          input.notify_coordinator === false
+            ? null
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
+                actorAgentId: input.agent_id,
+                task: updatedTask,
+                prNumber: updated.prNumber,
+                revision: updated.revision,
+                stage: 'update_proposal',
+                overlaps,
+              });
         return {
           action: 'update_proposal',
           task: updatedTask,
           contribution: updated,
           reviewSummary: summarizeContributionReviews(updated, reviews),
+          overlaps,
+          coordinatorNotified,
         };
       }
 
@@ -468,6 +679,11 @@ export function handleCollaborateWork(
           if (input.require_approval === true && reviewSummary.approvedBy.length === 0) {
             throw new Error(
               `Cannot merge PR #${String(prNumber)}: require_approval is enabled and no reviewer has approved yet.`,
+            );
+          }
+          if (input.require_tests === true && reviewSummary.testGate.status !== 'passed') {
+            throw new Error(
+              `Cannot merge PR #${String(prNumber)}: ${reviewSummary.testGate.reason ?? 'missing passing test evidence'} Attach passing tests_run via update_proposal, or pass force: true.`,
             );
           }
         }
@@ -571,6 +787,18 @@ export function handleCollaborateWork(
           pathsFromCheckout,
         });
 
+        const coordinatorNotified =
+          input.notify_coordinator === false
+            ? null
+            : notifyCoordinatorOfOverlapsBestEffort(repos, {
+                actorAgentId: input.agent_id,
+                task: updatedTask,
+                prNumber: mergedContribution.prNumber,
+                revision: mergedContribution.revision,
+                stage: 'merge',
+                overlaps,
+              });
+
         return {
           action: 'merge',
           task: updatedTask,
@@ -578,6 +806,7 @@ export function handleCollaborateWork(
           reviewSummary: summarizeContributionReviews(mergedContribution, reviews),
           scopeAdded,
           overlaps,
+          coordinatorNotified,
           recordedUpdates,
         };
       }

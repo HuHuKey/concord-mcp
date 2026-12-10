@@ -45,6 +45,12 @@ export const toolNameValues = [
   'review_contribution',
   'merge_contribution',
   'close_contribution',
+  'overlap_coordinator_alert',
+  'dashboard_pr_review',
+  'dashboard_pr_merge',
+  'dashboard_steer',
+  'dashboard_channel_archive',
+  'dashboard_agent_kick',
 ] as const;
 export type ToolName = (typeof toolNameValues)[number];
 const toolNameSchema = z.enum(toolNameValues);

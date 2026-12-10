@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { buildStatus } from '../../src/artifacts/work-state-view.js';
 import { createRepositories, openDatabase, type ConcordDatabase } from '../../src/db/index.js';
 import { createServer } from '../../src/server.js';
-import { handleCollaborateWork } from '../../src/tools/collaborate-work.js';
+import { evaluatePrTestGate, handleCollaborateWork } from '../../src/tools/collaborate-work.js';
 import { handleGetTaskContext } from '../../src/tools/get-task-context.js';
 import { handleRegisterAgent } from '../../src/tools/register-agent.js';
 import { handleUpdateTask } from '../../src/tools/update-task.js';
@@ -419,6 +419,161 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
     } finally {
       await Promise.allSettled([client.close(), server.close()]);
     }
+  });
+
+  it('evaluates PR test gate status accurately including zero-failure summaries', () => {
+    expect(evaluatePrTestGate([]).status).toBe('missing');
+    expect(evaluatePrTestGate(['vitest run: 24 passed, 0 failed']).status).toBe('passed');
+    expect(evaluatePrTestGate(['pytest tests/ -q (0 errors)']).status).toBe('passed');
+    expect(evaluatePrTestGate(['Ran 20 tests: 0 errors, 0 failed']).status).toBe('passed');
+    expect(
+      evaluatePrTestGate(['vitest run test/error-handling.test.ts: 12 passed, failed=0']).status,
+    ).toBe('passed');
+    expect(
+      evaluatePrTestGate(['pytest tests/error/test_timeout.py -> 1 failed, 5 passed']).status,
+    ).toBe('failed');
+    const failed = evaluatePrTestGate(['vitest: 12 passed, 2 failed']);
+    expect(failed.status).toBe('failed');
+    expect(failed.failingEntries).toHaveLength(1);
+    expect(evaluatePrTestGate(['pytest: 3 failures']).status).toBe('failed');
+    expect(evaluatePrTestGate(['vitest: failing tests: 2']).status).toBe('failed');
+    expect(evaluatePrTestGate(['command exited with code 1']).status).toBe('failed');
+    expect(evaluatePrTestGate(['error-handling hooks: 3 passed']).status).toBe('passed');
+  });
+
+  it('enforces require_tests merge gate and allows override with force: true', () => {
+    const repos = setupRepos();
+
+    handleStartWork(repos, {
+      task_id: 'TASK-GATE-1',
+      title: 'Merge Gate 测试任务',
+      kind: 'codex',
+      agent_id: 'codex:lead',
+      expected_files: ['src/auth.ts'],
+    });
+    handleRegisterAgent(repos, { agent_id: 'claude:worker', kind: 'claude-code' });
+
+    // Propose PR without tests_run
+    const proposed = handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: '增加令牌校验',
+      what_changed: '添加 Bearer Token 验证逻辑',
+      changed_files: ['src/auth.ts'],
+    });
+    expect(proposed.action).toBe('propose');
+    if (proposed.action !== 'propose') throw new Error('expected propose');
+    expect(proposed.reviewSummary.testGate.status).toBe('missing');
+    expect(proposed.reviewSummary.mergeGateReady).toBe(false);
+
+    // require_tests blocks merge when tests_run is missing
+    expect(() =>
+      handleCollaborateWork(repos, {
+        task_id: 'TASK-GATE-1',
+        action: 'merge',
+        agent_id: 'codex:lead',
+        pr_number: 1,
+        require_tests: true,
+      }),
+    ).toThrow(/tests_run|测试/);
+
+    // Update proposal with failing test -> still blocked
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'update_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 1,
+      tests_run: ['vitest: 5 passed, 1 failed'],
+    });
+    expect(() =>
+      handleCollaborateWork(repos, {
+        task_id: 'TASK-GATE-1',
+        action: 'merge',
+        agent_id: 'codex:lead',
+        pr_number: 1,
+        require_tests: true,
+      }),
+    ).toThrow(/tests_run|测试/);
+
+    // Latest revision's tests_run replaces prior evidence; a passing rerun clears the gate.
+    const updated = handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'update_proposal',
+      agent_id: 'claude:worker',
+      pr_number: 1,
+      tests_run: ['vitest: 6 passed, 0 failed'],
+    });
+    if (updated.action !== 'update_proposal') throw new Error('expected update_proposal');
+    expect(updated.reviewSummary.testGate.status).toBe('passed');
+    expect(updated.reviewSummary.mergeGateReady).toBe(true);
+
+    const merged = handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'merge',
+      agent_id: 'codex:lead',
+      pr_number: 1,
+      require_tests: true,
+    });
+    expect(merged.action).toBe('merge');
+
+    // PR #2 with missing tests can still be force-merged
+    handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: '文档微调',
+      what_changed: '更新注释',
+      changed_files: ['README.md'],
+    });
+    const forceMerged = handleCollaborateWork(repos, {
+      task_id: 'TASK-GATE-1',
+      action: 'merge',
+      agent_id: 'codex:lead',
+      pr_number: 2,
+      require_tests: true,
+      force: true,
+    });
+    expect(forceMerged.action).toBe('merge');
+  });
+
+  it('detects parallel file overlaps on propose and notifies the coordinator agent once per revision', () => {
+    const repos = setupRepos();
+
+    handleStartWork(repos, {
+      task_id: 'TASK-OV-1',
+      title: '核心引擎重构',
+      kind: 'codex',
+      agent_id: 'codex:lead',
+      expected_files: ['src/engine/core.ts'],
+    });
+    handleStartWork(repos, {
+      task_id: 'TASK-OV-2',
+      title: '并行风控模块',
+      kind: 'gemini',
+      agent_id: 'gemini:worker',
+      expected_files: ['src/engine/core.ts', 'src/risk.ts'],
+    });
+    handleRegisterAgent(repos, { agent_id: 'claude:worker', kind: 'claude-code' });
+
+    const proposed = handleCollaborateWork(repos, {
+      task_id: 'TASK-OV-1',
+      action: 'propose',
+      agent_id: 'claude:worker',
+      title: '调整核心撮合状态机',
+      what_changed: '修改核心状态转换逻辑',
+      changed_files: ['src/engine/core.ts'],
+      tests_run: ['vitest: 10 passed'],
+    });
+    if (proposed.action !== 'propose') throw new Error('expected propose');
+    expect(proposed.overlaps.length).toBeGreaterThanOrEqual(1);
+    expect(proposed.overlaps[0]?.taskId).toBe('TASK-OV-2');
+    expect(proposed.coordinatorNotified).toBe('codex:lead');
+
+    const pending = repos.agentMessages.listPendingForRecipient('codex:lead');
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.content).toContain('[文件冲突预警]');
+    expect(pending[0]?.content).toContain('TASK-OV-2');
   });
 
   it('propagates task.channelId to all collaboration event records', () => {
