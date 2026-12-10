@@ -48,3 +48,13 @@ export {
   type TopicSpec,
   type TopicTemplate,
 } from './schemas.js';
+export {
+  buildLaunchPlan,
+  buildSlotAcpCommand,
+  sanitizeShellSlug,
+  shellQuote,
+  type LaunchLayout,
+  type LaunchPlan,
+  type LaunchScriptOptions,
+  type SlotLaunchPlan,
+} from './launcher.js';
