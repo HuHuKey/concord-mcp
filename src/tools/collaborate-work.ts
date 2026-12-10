@@ -229,6 +229,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'join_task',
           status: 'success',
           detail: `${input.agent_id} (${role})`,
@@ -247,6 +248,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'leave_task',
           status: 'success',
           detail: input.agent_id,
@@ -293,6 +295,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'propose_contribution',
           status: 'success',
           detail: `PR #${String(contribution.prNumber)} by ${input.agent_id}`,
@@ -370,6 +373,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'update_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} rev ${String(updated.revision)}`,
@@ -419,6 +423,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'review_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} ${verdict} by ${input.agent_id}`,
@@ -547,6 +552,7 @@ export function handleCollaborateWork(
         });
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'merge_contribution',
           status: 'success',
           detail: `PR #${String(existing.prNumber)} -> v${String(updatedTask.version)}`,
@@ -603,6 +609,7 @@ export function handleCollaborateWork(
         const updatedTask = repos.tasks.touchActivity(task.taskId) ?? task;
         repos.events.record({
           taskId: task.taskId,
+          channelId: task.channelId,
           tool: 'close_contribution',
           status: 'success',
           detail: `PR #${String(prNumber)} closed by ${input.agent_id}`,

@@ -84,12 +84,17 @@ export function ensureAgentRegistered(
 ): AgentRecord {
   const existing = repos.agents.get(identity.agentId);
   if (existing === undefined) {
+    const envParent = process.env['CONCORD_PARENT_AGENT_ID']?.trim();
     const parentAgentId =
       options.parentAgentId !== undefined
         ? options.parentAgentId
-        : (process.env['CONCORD_PARENT_AGENT_ID']?.trim() || null);
+        : envParent !== undefined && envParent.length > 0
+          ? envParent
+          : null;
+    const envChannel = process.env['CONCORD_CHANNEL_ID']?.trim();
     const channelId =
-      options.channelId ?? (process.env['CONCORD_CHANNEL_ID']?.trim() || 'general');
+      options.channelId ??
+      (envChannel !== undefined && envChannel.length > 0 ? envChannel : 'general');
     return repos.agents.upsert({
       agentId: identity.agentId,
       kind: identity.kind,

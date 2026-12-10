@@ -28,7 +28,7 @@ export function isAliasActive(agent: AgentRecord, now: number, repos: Repositori
     return true;
   }
   const endpoint = repos.agentEndpoints.getByAgent(agent.agentId);
-  if (endpoint === undefined || endpoint.status !== 'connected') {
+  if (endpoint?.status !== 'connected') {
     return false;
   }
   if (endpoint.expiresAt !== null && Date.parse(endpoint.expiresAt) <= now) {
@@ -85,15 +85,17 @@ export function resolveTargetAgentId(
     return target;
   }
   const activeMatches = matches.filter((agent) => isAliasActive(agent, now, repos));
-  if (activeMatches.length === 1) {
-    return activeMatches[0]!.agentId;
+  const [onlyActive] = activeMatches;
+  if (activeMatches.length === 1 && onlyActive !== undefined) {
+    return onlyActive.agentId;
   }
   if (activeMatches.length > 1) {
     const ids = activeMatches.map((agent) => agent.agentId).join(', ');
     throw new Error(`Alias "${target}" matches multiple active agents: ${ids}. Pass an agent_id instead.`);
   }
-  if (matches.length === 1) {
-    return matches[0]!.agentId;
+  const [onlyMatch] = matches;
+  if (matches.length === 1 && onlyMatch !== undefined) {
+    return onlyMatch.agentId;
   }
   const ids = matches.map((agent) => agent.agentId).join(', ');
   throw new Error(`Alias "${target}" matches multiple agents: ${ids}. Pass an agent_id instead.`);
