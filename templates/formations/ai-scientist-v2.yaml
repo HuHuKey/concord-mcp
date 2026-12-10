@@ -1,0 +1,64 @@
+id: ai-scientist-v2
+name: AI Scientist-v2 渐进式实验树搜索组织
+summary: 复刻 Sakana AI Scientist-v2 核心范式：实验树总控按四阶段（排障跑通 → 基线调优 → 核心议程分支探索 → 系统消融）调度多路并行实验分支，配合图表/实证审计与同行盲审闭环
+reference: 'Yamada et al. (Sakana AI / Oxford / UBC, 2025), "The AI Scientist-v2: Workshop-Level Automated Scientific Discovery via Agentic Tree Search", arXiv:2504.08066'
+max_rounds: 4
+finish_outcome: review_ready
+slots:
+  exp_manager:
+    default_role: tree-search-manager
+    alias: 实验树总控
+    description: 管理 Stage 1-4 渐进式实验树节点展开、隔离范围分配与故障/负收益剪枝
+    is_coordinator: true
+  result_critic:
+    default_role: result-viz-auditor
+    alias: 图表与实证审计
+    description: 审计原始指标日志、多种子稳健性与图表表达，签发 [VERIFIED-NODE] 或 [BUGGY-NODE]
+  exp_worker_1:
+    default_role: experiment-executor
+    alias: 实验分支1
+    description: 并行实验树节点执行工位 1（隔离文件或独立 worktree）
+  exp_worker_2:
+    default_role: experiment-executor
+    alias: 实验分支2
+    description: 并行实验树节点执行工位 2（隔离文件或独立 worktree）
+  paper_reviewer:
+    default_role: reviewer
+    alias: 同行盲审员
+    description: 可选终审槽位，按学术会议审稿标准对最优存活节点与消融证据进行盲审打分
+    optional: true
+
+dynamic_slots:
+  prefix: exp_worker_
+  default_role: experiment-executor
+  alias_prefix: 实验分支
+  description: 可通过 --slot exp_worker_<id>=... 或 --bind exp_worker_<id>=... 动态横向扩展任意数量的并行实验树分支工位
+
+protocol:
+  convergence_rule: 最优实验分支完整通过 Stage 1-4（含公平基线与关键组件消融）、获得图表与实证审计 [VERIFIED-NODE] 签收，且无未决 [BLOCKER] 审稿缺陷
+  phases:
+    - step: 1
+      actor: exp_manager
+      targets: [exp_worker_*]
+      action: 按当前所处阶段（Stage 1 跑通排障 / Stage 2 基线调优 / Stage 3 核心假设变体 / Stage 4 系统消融）向各实验分支派发单一变量节点任务与隔离文件范围。
+      expects_reply: true
+    - step: 2
+      actor: exp_worker_*
+      targets: [result_critic, exp_manager]
+      action: 在各自隔离范围内实现节点变更并运行真实实验，如实上报运行命令、随机种子、原始指标（含负结果或报错）与图表产物路径。
+      expects_reply: true
+    - step: 3
+      actor: result_critic
+      targets: [exp_manager, exp_worker_*]
+      action: 交叉核验原始日志、统计方差与图表可读性，逐节点标注 [VERIFIED-NODE] 或 [BUGGY-NODE] 并指出泄漏或口径隐患。
+      expects_reply: true
+    - step: 4
+      actor: paper_reviewer
+      targets: [exp_manager]
+      action: 对晋级终选的实验树节点与消融证据表进行独立学术盲审，给出接收阈值评估与补强建议。
+      expects_reply: false
+    - step: 5
+      actor: exp_manager
+      targets: [all]
+      action: 剪除失效分支、归档最优存活节点与完整消融台账，发送结项通知（expects_reply=false），全员 finish_work 并 leave_concord。
+      expects_reply: false

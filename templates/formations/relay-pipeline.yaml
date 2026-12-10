@@ -1,0 +1,38 @@
+id: relay-pipeline
+name: 串行证据交接流水线
+summary: 规格设计、代码实现与独立测试验证依次接力，通过 transfer_work(offer) 传递结构化证据
+max_rounds: 2
+finish_outcome: complete
+slots:
+  designer:
+    default_role: architect
+    alias: 规格设计
+    description: 梳理现有代码并输出精确的技术规格与验收清单
+    is_coordinator: true
+  builder:
+    default_role: implementer
+    alias: 代码落地
+    description: 接收设计规格并在声明范围内完成实现与单元自测
+  verifier:
+    default_role: reviewer
+    alias: 验收测试
+    description: 接收实现交接，独立复跑测试并给出终审结论
+
+protocol:
+  convergence_rule: 验收测试槽位复核全部测试与边界条件通过，完成最终 complete 归档
+  phases:
+    - step: 1
+      actor: designer
+      targets: [builder]
+      action: 输出接口与改动规格并记录 decision，通过 update_work(operation="prompt") 或 transfer_work(action="offer") 移交给代码落地。
+      expects_reply: true
+    - step: 2
+      actor: builder
+      targets: [verifier, designer]
+      action: 按规格完成代码与测试并通过本地校验，附带 changed_files 与 tests_run 证据交接给验收测试。
+      expects_reply: true
+    - step: 3
+      actor: verifier
+      targets: [all]
+      action: 独立验证工作树与测试结果；若无 [BLOCKER] 则发送结项广播并归档结项。
+      expects_reply: false

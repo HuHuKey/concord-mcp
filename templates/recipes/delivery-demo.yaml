@@ -1,0 +1,22 @@
+id: delivery-demo
+name: 主控拆解与双端并行实现示例
+formation: hub-spoke
+max_rounds: 3
+topic_id: feature-delivery
+bindings:
+  lead:
+    role: architect
+    alias: 架构协调
+    acp: claude-code
+  worker_a:
+    role: implementer
+    alias: 核心模块实现
+    acp: codex
+  worker_b:
+    role: implementer
+    alias: 命令行集成实现
+    acp: codebuddy
+  reviewer:
+    role: reviewer
+    alias: 独立终审
+    acp: qoder

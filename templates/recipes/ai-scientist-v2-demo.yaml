@@ -1,0 +1,31 @@
+id: ai-scientist-v2-demo
+name: Sakana AI Scientist-v2 四阶段实验树搜索配方
+formation: ai-scientist-v2
+max_rounds: 4
+include_optional_slots: true
+topic_id: ml-tree-search-experiment
+bindings:
+  exp_manager:
+    alias: 实验树总控
+    acp: claude-code
+  result_critic:
+    alias: 图表与实证审计
+    acp: deepseek
+  exp_worker_1:
+    alias: 实验分支A
+    acp: codex
+    expected_files:
+      - experiments/branch_a/
+  exp_worker_2:
+    alias: 实验分支B
+    acp: codebuddy
+    expected_files:
+      - experiments/branch_b/
+  exp_worker_3:
+    alias: 消融分支C
+    acp: qoder
+    expected_files:
+      - experiments/branch_c/
+  paper_reviewer:
+    alias: 同行盲审员
+    acp: claude-code

@@ -1,0 +1,48 @@
+id: dual-review-workers-demo
+name: 双审单协调 + 三 Worker 并行开发会签配方
+formation: dual-review-multi-worker
+max_rounds: 3
+topic:
+  id: dual-review-delivery
+  task_prefix: DRMW-01
+  title: 多模块并行研发与正交双审会签
+  goal: 由单一总控协调拆解 3 个零重叠执行工位并行落地，经契约架构一审与实测回归二审双绿灯会签后合入
+  context_refs:
+    - CLAUDE.md
+  frozen_paths:
+    - src/db/migrations.ts
+  deliverable: 全部 Worker 通过双审会签、零文件冲突、附带实测命令证据的完整代码提交
+bindings:
+  coordinator:
+    role: architect
+    alias: 总控协调
+    acp: claude-code
+  spec_reviewer:
+    role: skeptic
+    alias: 契约与逻辑一审
+    acp: deepseek
+  qa_reviewer:
+    role: reviewer
+    alias: 实测与回归二审
+    acp: qoder
+  worker_1:
+    role: implementer
+    alias: 数据层工位
+    acp: codex
+    expected_files:
+      - src/module-data/index.ts
+      - test/module-data/index.test.ts
+  worker_2:
+    role: implementer
+    alias: 策略层工位
+    acp: codebuddy
+    expected_files:
+      - src/module-policy/index.ts
+      - test/module-policy/index.test.ts
+  worker_3:
+    role: implementer
+    alias: 评估层工位
+    acp: qoder
+    expected_files:
+      - src/module-eval/index.ts
+      - test/module-eval/index.test.ts

@@ -1,0 +1,22 @@
+id: debate-demo
+name: 架构与科研方案攻防研讨示例
+formation: panel-debate
+max_rounds: 2
+topic_id: architecture-tradeoff
+bindings:
+  moderator:
+    role: moderator
+    alias: 主持裁决
+    acp: claude-code
+  proposer:
+    role: proposer
+    alias: 方案主笔
+    acp: codex
+  critic:
+    role: skeptic
+    alias: 红队挑刺
+    acp: deepseek
+  verifier:
+    role: empiricist
+    alias: 实证核验
+    acp: qoder
