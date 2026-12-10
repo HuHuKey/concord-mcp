@@ -30,7 +30,7 @@ import {
   archiveChannelInputShape,
   type ArchiveChannelInput,
   collaborateWorkInputShape,
-  type CollaborateWorkInput,
+  finishWorkInputShape,
   type FinishWorkInput,
   inspectWorkInputShape,
   joinChannelInputShape,
@@ -650,9 +650,7 @@ export function handleArchiveChannel(
         if (agent.channelId !== input.channel_id || agent.archivedAt !== null) continue;
         const ep = repos.agentEndpoints.getByAgent(agent.agentId);
         const connected =
-          ep !== undefined &&
-          ep.status === 'connected' &&
-          (ep.expiresAt === null || Date.parse(ep.expiresAt) >= now);
+          ep?.status === 'connected' && (ep.expiresAt === null || Date.parse(ep.expiresAt) >= now);
         if (!connected) {
           repos.agents.upsert({ agentId: agent.agentId, kind: agent.kind, archivedAt: at }, at);
           archivedAgents += 1;

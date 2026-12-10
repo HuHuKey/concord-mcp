@@ -61,14 +61,10 @@ export function handleUpdateTask(repos: Repositories, input: UpdateTaskInput): U
     }
     const collaborative = input.kind === 'question' || input.kind === 'finding';
     const collaborator = repos.collaborations.getCollaborator(task.taskId, input.agent_id);
+    const reviewerKinds: ReadonlySet<string> = new Set(['answer', 'blocker', 'assumption']);
     const allowedAsCollaborator =
       collaborator !== undefined &&
-      (collaborator.role === 'maintainer' ||
-        collaborator.role === 'contributor' ||
-        (collaborator.role === 'reviewer' &&
-          (input.kind === 'answer' ||
-            input.kind === 'blocker' ||
-            input.kind === 'assumption')));
+      (collaborator.role !== 'reviewer' || reviewerKinds.has(input.kind));
     if (!collaborative && !allowedAsCollaborator && input.agent_id !== task.agentId) {
       const recovery = recoveryGuidance(repos, task, input.agent_id, Date.now());
       throw new Error(
