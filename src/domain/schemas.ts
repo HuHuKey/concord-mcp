@@ -438,6 +438,14 @@ export const collaborateWorkInputShape = {
     .boolean()
     .optional()
     .describe('merge 时是否要求至少 1 条有效 approve（默认 false；未解决的 request_changes 默认阻止合并）'),
+  require_tests: z
+    .boolean()
+    .optional()
+    .describe('merge 时是否启用测试通过凭证门禁（要求 PR 的 tests_run 包含通过记录且无失败项，默认 false）'),
+  notify_coordinator: z
+    .boolean()
+    .optional()
+    .describe('propose / update_proposal / merge 检测到文件冲突时是否自动提醒主控 Agent（默认 true）'),
   force: z
     .boolean()
     .optional()
