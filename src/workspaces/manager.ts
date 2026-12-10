@@ -177,6 +177,9 @@ export function routedRepositories(manager: WorkspaceManager): Repositories {
     get taskUpdates() {
       return manager.current().repos.taskUpdates;
     },
+    get collaborations() {
+      return manager.current().repos.collaborations;
+    },
     get search() {
       return manager.current().repos.search;
     },

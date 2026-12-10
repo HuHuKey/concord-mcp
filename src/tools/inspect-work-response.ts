@@ -143,7 +143,14 @@ export function inspectWorkResponse(
         text: withWorkspaceText(
           `${result.context.task.taskId}; status ${result.context.task.status}, ` +
             `version ${String(result.context.task.version)}, ` +
-            `${String(result.context.updates.length)} update(s).` +
+            `${String(result.context.updates.length)} update(s)` +
+            (result.context.collaborators.length > 0
+              ? `, ${String(result.context.collaborators.length)} collaborator(s)`
+              : '') +
+            (result.context.contributions.length > 0
+              ? `, ${String(result.context.contributions.length)} PR(s)`
+              : '') +
+            '.' +
             messageText(result.context.messages, result.viewerAgentId),
           workspace,
         ),
@@ -161,6 +168,12 @@ export function inspectWorkResponse(
       ownership_history: result.context.ownershipHistory,
       overlaps: result.context.overlaps,
       messages: result.context.messages,
+      collaborators: result.context.collaborators,
+      contributions: result.context.contributions.map((item) => ({
+        ...item.contribution,
+        reviews: item.reviews,
+        review_summary: item.reviewSummary,
+      })),
     },
   };
 }
