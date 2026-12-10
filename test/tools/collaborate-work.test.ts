@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { buildStatus } from '../../src/artifacts/work-state-view.js';
 import { createRepositories, openDatabase, type ConcordDatabase } from '../../src/db/index.js';
@@ -410,7 +411,9 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
         name: 'inspect_work',
         arguments: { task_id: 'TASK-MCP-PR' },
       });
-      const text = (inspectRes.content as { type: string; text?: string }[])[0]?.text ?? '';
+      const mcpContentSchema = z.array(z.object({ text: z.string().optional() }));
+      const parsedContent = mcpContentSchema.safeParse(inspectRes.content);
+      const text = parsedContent.success ? (parsedContent.data[0]?.text ?? '') : '';
       expect(text).toContain('1 collaborator(s)');
       expect(text).toContain('1 PR(s)');
     } finally {
@@ -423,8 +426,12 @@ describe('collaborate_work (GitHub PR-style multi-agent task flow)', () => {
     expect(evaluatePrTestGate(['vitest run: 24 passed, 0 failed']).status).toBe('passed');
     expect(evaluatePrTestGate(['pytest tests/ -q (0 errors)']).status).toBe('passed');
     expect(evaluatePrTestGate(['Ran 20 tests: 0 errors, 0 failed']).status).toBe('passed');
-    expect(evaluatePrTestGate(['vitest run test/error-handling.test.ts: 12 passed, failed=0']).status).toBe('passed');
-    expect(evaluatePrTestGate(['pytest tests/error/test_timeout.py -> 1 failed, 5 passed']).status).toBe('failed');
+    expect(
+      evaluatePrTestGate(['vitest run test/error-handling.test.ts: 12 passed, failed=0']).status,
+    ).toBe('passed');
+    expect(
+      evaluatePrTestGate(['pytest tests/error/test_timeout.py -> 1 failed, 5 passed']).status,
+    ).toBe('failed');
     const failed = evaluatePrTestGate(['vitest: 12 passed, 2 failed']);
     expect(failed.status).toBe('failed');
     expect(failed.failingEntries).toHaveLength(1);

@@ -110,7 +110,9 @@ export type ReportedOutcome = z.infer<typeof reportedOutcomeSchema>;
 export const startWorkInputShape = {
   task_id: taskIdField,
   title: claimMetadataField('简短可读的中文任务标题').min(1),
-  kind: claimMetadataField('智能体类型或平台，例如 codex、deepseek、antigravity、codebuddy、qoder').min(1),
+  kind: claimMetadataField(
+    '智能体类型或平台，例如 codex、deepseek、antigravity、codebuddy、qoder',
+  ).min(1),
   agent_id: agentIdField,
   alias: claimMetadataField(
     '按当前委派职责设置的简短中文别名（如“回测评审”“前端开发”）；不改变底层调度 agent_id',
@@ -369,10 +371,7 @@ export const archiveChannelInputShape = {
     .min(1)
     .max(64)
     .describe('要归档的频道 ID（不可归档默认 general 频道）'),
-  archive_agents: z
-    .boolean()
-    .optional()
-    .describe('是否同时归档该频道下的离线智能体（默认 true）'),
+  archive_agents: z.boolean().optional().describe('是否同时归档该频道下的离线智能体（默认 true）'),
   workspace_id: workspaceIdField,
 } as const;
 export type ArchiveChannelInput = z.infer<z.ZodObject<typeof archiveChannelInputShape>>;
@@ -406,7 +405,9 @@ export const collaborateWorkInputShape = {
     .positive()
     .optional()
     .describe('任务内 PR 编号（例如 1、2），用于 update_proposal、review、merge、close_proposal'),
-  title: claimMetadataField('PR 提案的简短中文标题（propose 时必填，update_proposal 时可选）').optional(),
+  title: claimMetadataField(
+    'PR 提案的简短中文标题（propose 时必填，update_proposal 时可选）',
+  ).optional(),
   what_changed: z
     .string()
     .min(1)
@@ -426,7 +427,9 @@ export const collaborateWorkInputShape = {
   verdict: z
     .enum(['approve', 'request_changes', 'comment'])
     .optional()
-    .describe('review 时的评审结论：approve（批准）、request_changes（要求修改）、comment（仅评论）'),
+    .describe(
+      'review 时的评审结论：approve（批准）、request_changes（要求修改）、comment（仅评论）',
+    ),
   comment: z.string().min(1).max(16_384).optional().describe('review 时的中文评审意见'),
   expected_version: z
     .number()
@@ -437,15 +440,21 @@ export const collaborateWorkInputShape = {
   require_approval: z
     .boolean()
     .optional()
-    .describe('merge 时是否要求至少 1 条有效 approve（默认 false；未解决的 request_changes 默认阻止合并）'),
+    .describe(
+      'merge 时是否要求至少 1 条有效 approve（默认 false；未解决的 request_changes 默认阻止合并）',
+    ),
   require_tests: z
     .boolean()
     .optional()
-    .describe('merge 时是否启用测试通过凭证门禁（要求 PR 的 tests_run 包含通过记录且无失败项，默认 false）'),
+    .describe(
+      'merge 时是否启用测试通过凭证门禁（要求 PR 的 tests_run 包含通过记录且无失败项，默认 false）',
+    ),
   notify_coordinator: z
     .boolean()
     .optional()
-    .describe('propose / update_proposal / merge 检测到文件冲突时是否自动提醒主控 Agent（默认 true）'),
+    .describe(
+      'propose / update_proposal / merge 检测到文件冲突时是否自动提醒主控 Agent（默认 true）',
+    ),
   force: z
     .boolean()
     .optional()

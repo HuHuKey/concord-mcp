@@ -511,9 +511,7 @@ export function handleCollaborateWork(
               ? existing.riskTags
               : mergeUnique(existing.riskTags, input.risk_tags),
           testsRun:
-            input.tests_run === undefined
-              ? existing.testsRun
-              : mergeUnique([], input.tests_run),
+            input.tests_run === undefined ? existing.testsRun : mergeUnique([], input.tests_run),
           decisions:
             input.decisions === undefined
               ? existing.decisions
