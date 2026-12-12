@@ -1,0 +1,26 @@
+id: iterative-research-demo
+name: 科研多轮迭代编排（5+N+1按需Expert）
+formation: iterative-research-loop
+include_optional_slots: false
+topic:
+  task_prefix: IDEA-01
+  title: 多轮迭代科研实验与双审深审闭环
+  goal: 完成实验方案规划、代码开发与实验执行、独立双初审、总控综合深审与方案多轮迭代
+  context_refs:
+    - README.md
+  frozen_paths: []
+bindings:
+  planner:
+    acp: generic-acp
+  coordinator:
+    acp: deepseek
+  run_worker:
+    acp: deepseek
+  dev_worker_1:
+    acp: generic-acp
+  reviewer_1:
+    acp: codex
+  reviewer_2:
+    acp: gemini
+  expert:
+    acp: codex

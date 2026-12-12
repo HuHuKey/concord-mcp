@@ -96,6 +96,8 @@ export function buildSlotAcpCommand(acpId: string): string {
       return 'codebuddy -p "$(cat "$PROMPT_FILE")"';
     case 'qoder':
       return 'qodercli -p "$(cat "$PROMPT_FILE")"';
+    case 'zcode':
+      return 'zcode -p "$(cat "$PROMPT_FILE")"';
     case 'deepseek':
       return 'dsh-assign -C "$WORKDIR" --mode queue "$(cat "$PROMPT_FILE")"';
     case 'gemini':

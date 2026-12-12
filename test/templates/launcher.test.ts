@@ -89,6 +89,7 @@ describe('multi-agent one-click launcher (tmux + git worktree)', () => {
     expect(buildSlotAcpCommand('codex')).toBe('codex "$(cat "$PROMPT_FILE")"');
     expect(buildSlotAcpCommand('codebuddy')).toBe('codebuddy -p "$(cat "$PROMPT_FILE")"');
     expect(buildSlotAcpCommand('qoder')).toBe('qodercli -p "$(cat "$PROMPT_FILE")"');
+    expect(buildSlotAcpCommand('zcode')).toBe('zcode -p "$(cat "$PROMPT_FILE")"');
     expect(buildSlotAcpCommand('gemini')).toBe('gemini -i "$(cat "$PROMPT_FILE")"');
     expect(buildSlotAcpCommand('deepseek')).toContain('dsh-assign -C "$WORKDIR"');
     expect(buildSlotAcpCommand('generic-acp')).toContain('Prompt file:');

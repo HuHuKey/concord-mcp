@@ -6,15 +6,9 @@ import { installOpenclawMcpConfig, uninstallOpenclawConfig } from '../openclaw-c
 import { installHermes, statusHermes } from './hermes.js';
 import { statusKiro } from './kiro.js';
 import { statusQwen } from './qwen.js';
-import { statusDeepseek } from './deepseek.js';
-import { installDeepseekConfig, uninstallDeepseekConfig } from '../deepseek-config.js';
-import {
-  cursorHookInstalled,
-  installCursorHooks,
-  isRecord,
-  readJsonObject,
-  uninstallCursorHooks,
-} from '../cursor-hooks.js';
+import { installDeepseekAdapter, statusDeepseek } from './deepseek.js';
+import { uninstallDeepseekConfig } from '../deepseek-config.js';
+import { cursorHookInstalled, installCursorHooks, isRecord, readJsonObject, uninstallCursorHooks } from '../cursor-hooks.js';
 
 import {
   HARNESS_CONFIGS,
@@ -37,6 +31,11 @@ import {
 } from '../devin-user-hooks.js';
 import { devinHooksInstalled } from '../devin-hooks.js';
 import { installCodexHooks, installCodexMcpConfig, uninstallCodexConfig } from '../codex-config.js';
+import {
+  installZcodeConfig,
+  uninstallZcodeConfig,
+  zcodeSettingsFile,
+} from '../zcode-config.js';
 import { uninstallHermesMcpConfig } from '../hermes-config.js';
 import {
   copilotConfigInstalled,
@@ -637,6 +636,39 @@ function statusWakeCliAdapter(
   };
 }
 
+/** ZCode's settings file carries the wake hooks; its shape differs from the Claude-style CLIs. */
+function statusZcode(env: NodeJS.ProcessEnv): AdapterReport {
+  const config = HARNESS_CONFIGS.zcode;
+  const executable = executablePath(config.executable, env);
+  const settingsPath = zcodeSettingsFile(env);
+  let hooksInstalled = false;
+  if (existsSync(settingsPath)) {
+    try {
+      const content = readFileSync(settingsPath, 'utf8');
+      hooksInstalled =
+        content.includes('--provider zcode') &&
+        (content.includes('concord wake') || content.includes('concord_wake.py'));
+    } catch {
+      hooksInstalled = false;
+    }
+  }
+  const installed = executable !== undefined && hooksInstalled;
+  return {
+    harness: config.name,
+    detected: executable !== undefined,
+    status: executable === undefined ? 'not_detected' : installed ? 'installed' : 'action_required',
+    monitor: config.monitor.kind,
+    capabilities: installed ? [...config.installedCapabilities] : [],
+    detail:
+      executable === undefined
+        ? 'zcode 未在 PATH 中找到。'
+        : installed
+          ? config.installedDetail
+          : `请在 ${settingsPath} 配置 concord MCP 与 concord wake 钩子（运行 concord setup 或 concord doctor --fix）。`,
+    ...(executable !== undefined && hooksInstalled ? { installedPath: settingsPath } : {}),
+  };
+}
+
 export function statusGlobalAdapters(
   env: NodeJS.ProcessEnv = process.env,
   repoRoot?: string,
@@ -698,6 +730,8 @@ export function statusAdapter(
       return statusWakeCliAdapter('codebuddy', '.codebuddy', env);
     case 'qoder':
       return statusWakeCliAdapter('qoder', '.qoder', env);
+    case 'zcode':
+      return statusZcode(env);
   }
 }
 
@@ -826,7 +860,10 @@ export function installAdapter(
       return;
     }
     case 'deepseek':
-      installDeepseekConfig(env);
+      installDeepseekAdapter(env);
+      return;
+    case 'zcode':
+      installZcodeConfig(env);
       return;
   }
 }
@@ -922,6 +959,11 @@ export function uninstallGlobalAdapters(env: NodeJS.ProcessEnv = process.env): A
   uninstallDevinMcpConfig(env);
   removeDevinUserHooks(env);
   uninstallKiroUserConfigs(env);
+  try {
+    uninstallZcodeConfig(env);
+  } catch {
+    // Leave malformed or unreadable ZCode settings untouched and continue cleanup.
+  }
   const statePath = join(userHome(env), '.concord', 'adapters.json');
   if (existsSync(statePath)) rmSync(statePath);
   return statusGlobalAdapters(env);

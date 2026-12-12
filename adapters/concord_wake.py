@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Concord launcher & idle wake-up daemon for CodeBuddy CLI and Qoder CLI.
+"""Concord launcher & idle wake-up daemon for CodeBuddy, Qoder and ZCode CLIs.
 
 Reuses Concord's `inbox watch --once` monitor capability (`reach: ['busy', 'idle']`)
 and each CLI's `--resume <session_id> -p <prompt>` support so idle sessions
@@ -27,6 +27,7 @@ CLI_MAP = {
     "codebuddy": "codebuddy",
     "qoder": "qodercli",
     "deepseek": "dsh-assign",
+    "zcode": "zcode",
 }
 
 DSH_ASSIGN_FALLBACK = Path.home() / ".local" / "bin" / "dsh-assign"
@@ -92,6 +93,7 @@ def _resolve_session_id(payload: dict) -> str | None:
         payload.get("session_id")
         or os.environ.get("CODEBUDDY_SESSION_ID")
         or os.environ.get("QODER_SESSION_ID")
+        or os.environ.get("ZCODE_SESSION_ID")
     )
 
 
@@ -206,7 +208,10 @@ def wake_loop(
             if auto_approve:
                 resume_cmd.append("--full-access")
         else:
-            resume_cmd = [cli, "-r", session_id, "-p", _resume_prompt(msg)]
+            if provider == "zcode":
+                resume_cmd = [cli, "--resume", session_id, "-p", _resume_prompt(msg)]
+            else:
+                resume_cmd = [cli, "-r", session_id, "-p", _resume_prompt(msg)]
             if provider == "codebuddy":
                 resume_cmd.extend(["--port", "0"])
             if auto_approve:
@@ -506,11 +511,11 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Concord launcher & idle wake-up adapter for CodeBuddy / Qoder")
+    parser = argparse.ArgumentParser(description="Concord launcher & idle wake-up adapter for CodeBuddy / Qoder / ZCode")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_start = sub.add_parser("start", help="Start a CLI session with background Concord idle wake-up")
-    p_start.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek"])
+    p_start.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek", "zcode"])
     p_start.add_argument("--repo", type=Path, default=Path.cwd(), help="Concord repository path (default: cwd)")
     p_start.add_argument("--session-id", default=None, help="Optional explicit session UUID")
     p_start.add_argument("--prompt", default=None, help="Optional initial -p prompt (runs non-interactively)")
@@ -519,7 +524,7 @@ def main() -> int:
     p_start.set_defaults(func=cmd_start)
 
     p_watch = sub.add_parser("watch", help="Run idle wake-up loop for an existing session_id")
-    p_watch.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek"])
+    p_watch.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek", "zcode"])
     p_watch.add_argument("--repo", type=Path, default=Path.cwd(), help="Concord repository path (default: cwd)")
     p_watch.add_argument("--session-id", required=True, help="Existing CLI session ID to resume on message")
     p_watch.add_argument("--agent-id", default=None, help="Optional Concord agent_id (auto-derived if omitted)")
@@ -527,17 +532,17 @@ def main() -> int:
     p_watch.set_defaults(func=cmd_watch)
 
     p_hook = sub.add_parser("hook-session-start", help="SessionStart hook entrypoint that registers and spawns wake watcher")
-    p_hook.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek"])
+    p_hook.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek", "zcode"])
     p_hook.add_argument("--yolo", action="store_true", help="Pass --dangerously-skip-permissions on wake")
     p_hook.set_defaults(func=cmd_hook_session_start)
 
     p_prompt = sub.add_parser("hook-prompt-submit", help="UserPromptSubmit hook for opt-in Concord join/leave")
-    p_prompt.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek"])
+    p_prompt.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek", "zcode"])
     p_prompt.add_argument("--yolo", action="store_true", help="Pass --dangerously-skip-permissions on wake")
     p_prompt.set_defaults(func=cmd_hook_prompt_submit)
 
     p_drain = sub.add_parser("hook-drain", help="PostToolUse/Stop hook that drains only for joined sessions")
-    p_drain.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek"])
+    p_drain.add_argument("--provider", required=True, choices=["codebuddy", "qoder", "deepseek", "zcode"])
     p_drain.add_argument("--format", required=True, choices=["post-tool-use", "stop"])
     p_drain.set_defaults(func=cmd_hook_drain)
 

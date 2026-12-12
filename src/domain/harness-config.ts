@@ -24,6 +24,7 @@ export const harnessNames = [
   'deepseek',
   'codebuddy',
   'qoder',
+  'zcode',
 ] as const;
 export type HarnessName = (typeof harnessNames)[number];
 
@@ -416,6 +417,25 @@ export const HARNESS_CONFIGS: Record<HarnessName, HarnessConfig> = {
       'Qoder CLI 支持主动加入 Concord，并由 concord wake 通过 qodercli --resume <sid> -p ... 实现空闲唤醒。',
     unsupportedDetail: '未检测到可用的 qodercli。',
   },
+  zcode: {
+    name: 'zcode',
+    executable: 'zcode',
+    minimumVersion: [0, 18, 0],
+    defaultCapability: busyPull,
+    monitorCapability: idleInject,
+    monitor: {
+      kind: 'harness-monitor',
+      lifecycle: 'persistent',
+      completion: 'controller',
+      command: 'concord wake watch --provider zcode --session <session-id>',
+      background: true,
+      verified: true,
+    },
+    installedCapabilities: ['pull', 'inject', 'steer', 'idle', 'busy'],
+    installedDetail:
+      'ZCode CLI 支持主动加入 Concord，并由 concord wake 通过 zcode --resume <sid> -p ... 实现空闲唤醒。',
+    unsupportedDetail: '未检测到可用的 zcode CLI。',
+  },
 };
 
 const fallbackCapability: EndpointCapability = {
@@ -448,7 +468,7 @@ export function renderHarnessMonitorInstructions(): string {
   const antigravity = HARNESS_CONFIGS.antigravity.monitor.command ?? '';
   return `请将 <agent-id> 替换为会话钩子打印的当前会话 id（后台监听进程不一定继承会话环境变量）。
 
-- **Codex / CodeBuddy / Qoder / DeepSeek Harness**：在提示词中提及 concord 即自动加入并启动后台 \`concord wake watch\` 空闲唤醒监听；说“退出 concord”即自动停止监听。
+- **Codex / CodeBuddy / Qoder / ZCode / DeepSeek Harness**：在提示词中提及 concord 即自动加入并启动后台 \`concord wake watch\` 空闲唤醒监听；说“退出 concord”即自动停止监听。
 - **Grok Build**：保持一个持久后台监听进程运行 \`${grok}\`，已有运行中监听时勿重复启动。
 - **Cursor**：启动一个 Cursor 后台 Shell 任务运行 \`${cursor}\`，回合结束时保持运行；收到唤醒消息回复后立即重启下一轮监听。
 - **Gemini CLI**：通过 \`run_shell_command\`（\`is_background: true\`）运行 \`${gemini}\`，收到同伴消息回复后立即重启下一轮监听。

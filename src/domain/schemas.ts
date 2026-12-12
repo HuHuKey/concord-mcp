@@ -111,7 +111,7 @@ export const startWorkInputShape = {
   task_id: taskIdField,
   title: claimMetadataField('简短可读的中文任务标题').min(1),
   kind: claimMetadataField(
-    '智能体类型或平台，例如 codex、deepseek、antigravity、codebuddy、qoder',
+    '智能体类型或平台，例如 codex、deepseek、antigravity、codebuddy、qoder、zcode',
   ).min(1),
   agent_id: agentIdField,
   alias: claimMetadataField(

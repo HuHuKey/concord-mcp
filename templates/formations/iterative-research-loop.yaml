@@ -1,0 +1,101 @@
+id: iterative-research-loop
+name: 科研方案规划-双工位执行-初审综合深审迭代闭环
+summary: 5 常驻（Planner/Coordinator/Run Worker/双 Reviewer）+ N 动态 Dev Worker + 1 按需非驻留 Expert，支持多轮初审→综合→深审→方案迭代闭环
+max_rounds: 6
+finish_outcome: complete
+slots:
+  planner:
+    default_role: research-planner
+    alias: 方案规划师
+    description: 阶段①制定实验方案；阶段⑦根据深审反馈修正研究方案并决定是否开启下一轮
+  coordinator:
+    default_role: research-coordinator
+    alias: 总控协调
+    description: 阶段②拆解任务与资源协调；阶段⑤汇总双初审报告并下达深审方向
+    is_coordinator: true
+  run_worker:
+    default_role: experiment-runner
+    alias: 实验运行工位
+    description: 阶段③负责运行实验脚本、固定随机种子、监控训练与原样落盘原始指标
+  dev_worker_1:
+    default_role: dev-implementer
+    alias: 开发工位1
+    description: 阶段③按方案修改代码与单测（与其余 dev_worker_* 严格隔离 expected_files）
+  reviewer_1:
+    default_role: deep-reviewer
+    alias: 一审专家
+    description: 阶段④独立初审实验产物；阶段⑥延续原会话深入验证并按需咨询 Expert
+  reviewer_2:
+    default_role: deep-reviewer
+    alias: 二审专家
+    description: 阶段④独立初审实验产物；阶段⑥延续原会话深入验证并按需咨询 Expert
+  expert:
+    default_role: adhoc-expert
+    alias: 特邀裁决专家
+    description: 不常驻；仅在阶段⑥深审遇重大分歧或疑难时按需单次唤醒，裁决后即离场
+    optional: true
+
+dynamic_slots:
+  prefix: dev_worker_
+  default_role: dev-implementer
+  alias_prefix: 开发工位
+  description: 按需通过 --slot dev_worker_<n>=dev-implementer:<别名> 创建与复用 N 个代码开发工位
+
+protocol:
+  convergence_rule: Planner 在阶段⑦确认实验目标达成或已穷尽当前 Idea 边界，向全员发送结项广播（expects_reply=false）后全员 finish_work 退场
+  phases:
+    - step: 1
+      actor: planner
+      targets: [coordinator]
+      action: 【①规划】制定本轮研究假设、实验设计、对照/消融清单与验收指标，记录 decision 后交付 Coordinator。
+      expects_reply: true
+    - step: 2
+      actor: coordinator
+      targets: [dev_worker_*, run_worker]
+      action: 【②协调】将方案拆解为无重叠 expected_files 的代码子任务与实验运行计划，分配给 dev_worker_* 与 run_worker。
+      expects_reply: true
+    - step: 3
+      actor: dev_worker_*
+      targets: [run_worker, coordinator]
+      action: 【③执行-代码】在各自 expected_files 范围内完成代码修改与本地自测，通知 run_worker 启动实验并抄送 Coordinator。
+      expects_reply: true
+    - step: 4
+      actor: run_worker
+      targets: [coordinator, reviewer_1, reviewer_2]
+      action: 【③执行-实验】运行实验与评估脚本，记录精确命令、随机种子、原始指标与产物路径后，提请两位 Reviewer 独立初审。
+      expects_reply: true
+    - step: 5
+      actor: reviewer_1
+      targets: [coordinator]
+      action: 【④初审】独立审查代码改动、实验日志与原始指标（不与另一位 Reviewer 串通），向 Coordinator 提交初审报告。
+      expects_reply: true
+    - step: 6
+      actor: reviewer_2
+      targets: [coordinator]
+      action: 【④初审】独立审查代码改动、实验日志与原始指标（不与另一位 Reviewer 串通），向 Coordinator 提交初审报告。
+      expects_reply: true
+    - step: 7
+      actor: coordinator
+      targets: [reviewer_1, reviewer_2]
+      action: 【⑤综合】汇总两份初审报告，识别分歧点、可疑结果或盲区，分别给原 Reviewer 1 与原 Reviewer 2 指派深入审查方向。
+      expects_reply: true
+    - step: 8
+      actor: reviewer_1
+      targets: [planner, coordinator, expert]
+      action: 【⑥深审】延续原会话按 Coordinator 指定方向深入验证（必要时单次拉起 expert 咨询/裁决），输出深审结论给 Planner 与 Coordinator。
+      expects_reply: true
+    - step: 9
+      actor: reviewer_2
+      targets: [planner, coordinator, expert]
+      action: 【⑥深审】延续原会话按 Coordinator 指定方向深入验证（必要时单次拉起 expert 咨询/裁决），输出深审结论给 Planner 与 Coordinator。
+      expects_reply: true
+    - step: 10
+      actor: expert
+      targets: [reviewer_1, reviewer_2, coordinator]
+      action: 【⑥按需裁决】仅在被 Reviewer 唤醒时介入，基于事实证据给出单次技术裁决或关键建议，随后立即 finish_work + leave_concord 退场。
+      expects_reply: false
+    - step: 11
+      actor: planner
+      targets: [coordinator, all]
+      action: 【⑦迭代/收口】延续原会话吸收双深审与专家结论：若需继续迭代，修正方案并向 Coordinator 发起下一轮（↻）；若已收敛，广播结项通知（expects_reply=false）并全员退场。
+      expects_reply: true

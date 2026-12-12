@@ -43,6 +43,15 @@ runtimes:
     launch_hint: qodercli -p "$(concord compose render <recipe> --only-slot <slot>)"
     notes: 通过 concord wake hook-prompt-submit 注册会话并在空闲时自动 --resume 唤醒。
 
+  - id: zcode
+    name: ZCode CLI
+    concord_kind: zcode
+    join_mode: wake_opt_in
+    pass_kind_in_start_work: true
+    requires_explicit_agent_id: false
+    launch_hint: zcode -p "$(concord compose render <recipe> --only-slot <slot>)"
+    notes: 通过 concord wake hook-prompt-submit 注册会话并在空闲时自动 --resume -p 唤醒。
+
   - id: deepseek
     name: DeepSeek Harness (dsh)
     concord_kind: deepseek

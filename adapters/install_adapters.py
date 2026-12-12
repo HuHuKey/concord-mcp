@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reusable Concord adapter installer for CodeBuddy CLI and Qoder CLI.
+"""Reusable Concord adapter installer for CodeBuddy CLI, Qoder CLI and ZCode CLI.
 
 Configures user-level (or repo-level) MCP server registration and lifecycle hooks
 without modifying the upstream @concord-ai/concord-mcp npm package.
@@ -111,8 +111,57 @@ def _register_mcp_cli(binary: str, scope: str, kind: str, repo: Path | None) -> 
     return f"{binary}: registered concord MCP (scope={scope}, kind={kind})"
 
 
+def _upsert_zcode_settings(settings_path: Path) -> None:
+    """ZCode's setting.json differs from the Claude-style CLIs: hooks live under
+    hooks.events.<Event> groups and must be enabled, and MCP servers live under
+    mcp.servers."""
+    data: dict[str, Any] = {}
+    if settings_path.exists():
+        raw = settings_path.read_text(encoding="utf-8").strip()
+        if raw:
+            data = json.loads(raw)
+
+    concord_bin = _concord_bin("concord")
+    mcp_bin = _concord_bin("concord-mcp")
+    node_bin = _concord_bin("node")
+
+    mcp = data.setdefault("mcp", {})
+    servers = mcp.setdefault("servers", {})
+    servers["concord"] = {
+        "type": "stdio",
+        "command": node_bin,
+        "args": [mcp_bin],
+        "env": {"CONCORD_AGENT_KIND": "zcode"},
+    }
+
+    hooks = data.setdefault("hooks", {})
+    hooks["enabled"] = True
+    events = hooks.setdefault("events", {})
+    desired = {
+        "UserPromptSubmit": f"{concord_bin} wake hook-prompt-submit --provider zcode",
+        "PostToolUse": f"{concord_bin} wake hook-drain --provider zcode --format post-tool-use",
+        "Stop": f"{concord_bin} wake hook-drain --provider zcode --format stop",
+    }
+    marker = "--provider zcode"
+    for event, cmd in desired.items():
+        entries = events.get(event)
+        if not isinstance(entries, list):
+            entries = []
+        entries = [
+            item
+            for item in entries
+            if marker not in json.dumps(item)
+            or "concord wake" not in json.dumps(item)
+        ]
+        entries.append({"hooks": [{"type": "command", "command": cmd}]})
+        events[event] = entries
+
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Install Concord adapters for CodeBuddy & Qoder CLIs")
+    parser = argparse.ArgumentParser(description="Install Concord adapters for CodeBuddy, Qoder & ZCode CLIs")
     parser.add_argument("--scope", choices=["user", "project"], default="user", help="Config scope (default: user)")
     parser.add_argument("--repo", type=Path, default=None, help="Repository path when using --scope project")
     args = parser.parse_args()
@@ -123,6 +172,7 @@ def main() -> None:
 
     cb_settings = (repo / ".codebuddy" / "settings.json") if repo and args.scope == "project" else (Path.home() / ".codebuddy" / "settings.json")
     qd_settings = (repo / ".qoder" / "settings.json") if repo and args.scope == "project" else (Path.home() / ".qoder" / "settings.json")
+    zc_settings = (repo / ".zcode" / "cli" / "setting.json") if repo and args.scope == "project" else (Path.home() / ".zcode" / "cli" / "setting.json")
 
     print(_register_mcp_cli("codebuddy", args.scope, "codebuddy", repo))
     _upsert_claude_style_hooks(cb_settings, "codebuddy")
@@ -131,6 +181,9 @@ def main() -> None:
     print(_register_mcp_cli("qodercli", args.scope, "qoder", repo))
     _upsert_claude_style_hooks(qd_settings, "qoder")
     print(f"qodercli: updated hooks in {qd_settings}")
+
+    _upsert_zcode_settings(zc_settings)
+    print(f"zcode: updated MCP & hooks in {zc_settings}")
 
 
 if __name__ == "__main__":
