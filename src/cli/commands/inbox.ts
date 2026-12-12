@@ -6,6 +6,7 @@ import type { Command } from '@commander-js/extra-typings';
 import { resolveRepoRoot, workspaceIdForRoot } from '../../config/paths.js';
 import { CONCORD_GLOBAL_INSTRUCTIONS } from '../../install/instructions.js';
 import type { ClaimOptions, Repositories } from '../../db/index.js';
+import { sessionIdentity } from '../../db/session-identity.js';
 import { isSqliteBusy } from '../../db/sqlite-errors.js';
 import {
   capabilityFor,
@@ -490,7 +491,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
         return;
       }
       const hookPayload = options.fromHook === true ? (readHookPayload() ?? '') : undefined;
-      const agentId = resolveAgentId(options.agent, process.env, {
+      let agentId = resolveAgentId(options.agent, process.env, {
         kind: options.provider,
         ...(hookPayload === undefined ? {} : { hookPayload }),
       });
@@ -518,6 +519,26 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
       const context = await import('../context.js').then((module) =>
         module.openContext(process.cwd()),
       );
+      if (options.fromHook === true && hookPayload !== undefined) {
+        const sessionId = hookSessionId(hookPayload);
+        const bound =
+          sessionId === undefined
+            ? undefined
+            : sessionIdentity(context.repos.db, context.repos.project, options.provider, sessionId);
+        if (bound !== undefined) {
+          const explicitOpt = options.agent?.trim();
+          const explicitEnv = process.env['CONCORD_AGENT_ID']?.trim();
+          const explicit =
+            explicitOpt !== undefined && explicitOpt !== ''
+              ? explicitOpt
+              : explicitEnv !== undefined && explicitEnv !== ''
+                ? explicitEnv
+                : undefined;
+          if (explicit === undefined || explicit === bound) {
+            agentId = bound;
+          }
+        }
+      }
       const existing =
         options.provider === 'codex' ? context.repos.agentEndpoints.getByAgent(agentId) : undefined;
       registerPullEndpoint(context.repos, agentId, options.provider);
@@ -551,6 +572,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
     .option('--agent <id>', 'Agent id; defaults to CONCORD_AGENT_ID, then to the current session')
     .option('--provider <name>', 'Client the agent runs in', 'claude-code')
     .option('--from-hook', 'Read the session id from a hook payload on stdin (Codex)')
+    .option('--if-session-bound', 'Only drain a session with a durable identity binding')
     .option(
       '--payload-stdin',
       'Read a hook payload on stdin for read receipts only; identity still comes from --agent',
@@ -586,7 +608,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
         HOOK_FORMATS.includes(options.format)
           ? (readHookPayload() ?? '')
           : undefined;
-      const agentId = resolveInboxOwner(options.agent, process.env, {
+      let agentId = resolveInboxOwner(options.agent, process.env, {
         kind: options.provider,
         ...(options.fromHook === true ? { hookPayload } : {}),
       });
@@ -596,6 +618,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
           ? grokMonitorNudge(hookPayload, agentId, receiverIsActive())
           : undefined;
       if (access.kind === 'cloud') {
+        if (options.ifSessionBound === true) return;
         let messages: DeliverableMessage[];
         try {
           messages = await drainFromCloud(access.runtime, agentId, options.provider);
@@ -619,6 +642,36 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
       const context = await import('../context.js').then((module) =>
         module.openContext(process.cwd()),
       );
+      const BOUND_SESSION_PROVIDERS = new Set(['deepseek', 'codex', 'codebuddy', 'qoder', 'zcode']);
+      if (
+        BOUND_SESSION_PROVIDERS.has(options.provider) &&
+        options.fromHook === true &&
+        hookPayload !== undefined
+      ) {
+        const sessionId = hookSessionId(hookPayload);
+        const bound =
+          sessionId === undefined
+            ? undefined
+            : sessionIdentity(context.repos.db, context.repos.project, options.provider, sessionId);
+        if (options.ifSessionBound === true && bound === undefined) return;
+        if (bound !== undefined) {
+          const explicitOpt = options.agent?.trim();
+          const explicitEnv = process.env['CONCORD_AGENT_ID']?.trim();
+          const explicit =
+            explicitOpt !== undefined && explicitOpt !== ''
+              ? explicitOpt
+              : explicitEnv !== undefined && explicitEnv !== ''
+                ? explicitEnv
+                : undefined;
+          if (explicit !== undefined && explicit !== bound)
+            throw new Error(
+              `${options.provider} session is bound to ${bound}; cannot drain ${explicit}.`,
+            );
+          agentId = bound;
+        }
+      } else if (options.ifSessionBound === true) {
+        return;
+      }
       const isMonitor = options.format === 'monitor';
       // Read evidence first, so this invocation never marks read a message it
       // is itself about to deliver.

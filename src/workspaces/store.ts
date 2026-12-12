@@ -118,9 +118,39 @@ export function resolveStore(
   };
 }
 
-/** Refuse implicit local-store creation when a parent workspace already owns a store. */
+/** Whether `dir` is inside a DeepSeek Harness runtime profile directory (`~/.dsh/profiles/*` or `$DSH_HOME/profiles/*`). */
+export function isDshProfileDir(
+  dir: string,
+  homeDirectory: string = homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const normalized = existsSync(dir) ? realpathSync(dir) : resolve(dir);
+  const candidates = [join(homeDirectory, '.dsh', 'profiles')];
+  const configured = env['DSH_HOME']?.trim();
+  if (configured !== undefined && configured !== '') {
+    const expanded =
+      configured === '~'
+        ? resolve(homeDirectory)
+        : configured.startsWith('~/') || configured.startsWith('~\\')
+          ? resolve(homeDirectory, configured.slice(2))
+          : resolve(configured);
+    candidates.push(join(expanded, 'profiles'));
+  }
+  return candidates.some((profilesDir) => {
+    const prefix = existsSync(profilesDir) ? realpathSync(profilesDir) : resolve(profilesDir);
+    return normalized === prefix || normalized.startsWith(`${prefix}/`);
+  });
+}
+
+/** Refuse implicit local-store creation inside DSH profile dirs or when a parent workspace owns a store. */
 export function assertCanCreateLocalStore(repoRoot: string): void {
   if (existsSync(databasePath(repoRoot))) return;
+  if (isDshProfileDir(repoRoot)) {
+    throw new Error(
+      `Refusing to create a Concord store inside DeepSeek Harness profile directory ${repoRoot}. ` +
+        `Start from your project working directory or pass CONCORD_REPO_ROOT explicitly.`,
+    );
+  }
   const parentStoreRoot = findParentStoreRoot(repoRoot);
   if (parentStoreRoot === undefined) return;
   throw new Error(

@@ -4,6 +4,7 @@ import { describeReceipt, toReceipt } from '../domain/receipts.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { AgentRecord, Repositories, TaskRecord } from '../db/index.js';
+import { bindSessionIdentity, sessionIdentity } from '../db/session-identity.js';
 import type { AdapterNotice } from '../adapter-check.js';
 import type { AvailableUpdate } from '../update-notifier.js';
 import { claimAliasForAgent, formatAgentLabel, resolveTargetAgentId } from '../domain/alias.js';
@@ -954,13 +955,17 @@ export function registerWorkflowTools(
     process.env['CONCORD_AGENT_KIND'] === 'deepseek'
       ? process.env['CONCORD_DSH_SESSION_ID']?.trim()
       : undefined;
-  let dshIdentity: AgentIdentity | undefined;
+  const boundDshIdentity = (callRepos: Repositories): AgentIdentity | undefined => {
+    if (!dshSessionId) return undefined;
+    const agentId = sessionIdentity(callRepos.db, callRepos.project, 'deepseek', dshSessionId);
+    return agentId === undefined ? undefined : { agentId, kind: 'deepseek', origin: 'operator' };
+  };
   const sessionForRequest = (
     callRepos: Repositories,
     meta: OpenCodeRequestIdentityMetadata | undefined,
   ): AgentIdentity | undefined =>
     resolveSession(callRepos, meta) ??
-    dshIdentity ??
+    boundDshIdentity(callRepos) ??
     (dshSessionId
       ? {
           agentId: agentIdForSession('deepseek', dshSessionId),
@@ -995,6 +1000,7 @@ export function registerWorkflowTools(
     args: T,
     meta: OpenCodeRequestIdentityMetadata | undefined,
   ): WithActor<T> => {
+    const dshIdentity = boundDshIdentity(callRepos);
     if (dshIdentity && args.agent_id?.trim() && args.agent_id.trim() !== dshIdentity.agentId) {
       throw new Error(
         `DSH session is bound to ${dshIdentity.agentId}; cannot act as ${args.agent_id.trim()}.`,
@@ -1030,18 +1036,16 @@ export function registerWorkflowTools(
       // registering under a different one would describe an agent that is not
       // the one being addressed.
       const actor = withActor(repos, args, requestMeta).agent_id;
-      const result = handleStartWork(
-        repos,
-        {
-          ...args,
-          agent_id: actor,
-          kind: requestSession?.kind ?? args.kind,
-        },
-        workspace?.concordPath,
-      );
-      if (dshSessionId && !dshIdentity && !resolveSession(repos, requestMeta)) {
-        dshIdentity = { agentId: actor, kind: 'deepseek', origin: 'operator' };
-      }
+      const result = repos.db.transaction(() => {
+        if (dshSessionId && !resolveSession(repos, requestMeta)) {
+          bindSessionIdentity(repos.db, repos.project, 'deepseek', dshSessionId, actor);
+        }
+        return handleStartWork(
+          repos,
+          { ...args, agent_id: actor, kind: requestSession?.kind ?? args.kind },
+          workspace?.concordPath,
+        );
+      }).immediate();
       const startedTaskFlowId = taskFlowId(telemetry, result.claim.task.taskId);
       if (startedTaskFlowId !== undefined) {
         telemetry?.recordEvent({
@@ -1058,6 +1062,25 @@ export function registerWorkflowTools(
       }
       onWrite?.(workspace);
       const task = result.claim.task;
+      const endpoint = repos.agentEndpoints.getByAgent(actor);
+      const harnessCfg = harnessConfigFor(result.registration.agent.kind);
+      const unmonitoredCustomId =
+        requestSession === undefined &&
+        args.agent_id !== undefined &&
+        harnessCfg?.monitor.verified === true &&
+        harnessCfg.monitor.background &&
+        !receiverActive(endpoint);
+      const extraAdvisories = unmonitoredCustomId
+        ? [
+            {
+              type: 'text' as const,
+              text:
+                `提示：当前自定义 agent_id="${actor}" 尚无活跃的 Concord 后台监听，其他智能体发往此 ID 的消息将无法自动唤醒本会话。` +
+                `请优先使用钩子注册的会话 agent_id（配合 set_alias 设置中文别名），或执行 ` +
+                `\`concord wake ensure --provider ${result.registration.agent.kind} --session <session-id> --agent-id ${actor}\` 将本会话绑定到此 ID。`,
+            },
+          ]
+        : [];
       return withSessionAdvisories(
         {
           content: [
@@ -1069,11 +1092,13 @@ export function registerWorkflowTools(
                 workspace,
               ),
             },
+            ...extraAdvisories,
           ],
           structuredContent: {
             ...workspaceStructured(workspace),
             ...taskFields(task),
             resumed_by: result.resumedBy,
+            ...(unmonitoredCustomId ? { receiver_unmonitored: true } : {}),
             overlaps: result.claim.overlaps.map((overlap) => ({
               task_id: overlap.taskId,
               title: overlap.title,

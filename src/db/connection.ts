@@ -11,8 +11,9 @@ import { isSqliteBusy } from './sqlite-errors.js';
 export type ConcordDatabase = Database.Database;
 
 const userVersionSchema = z.number().int().nonnegative();
-const BUSY_TIMEOUT_MS = 5_000;
+const BUSY_TIMEOUT_MS = 10_000;
 const BUSY_RETRY_MS = 10;
+const WAL_AUTOCHECKPOINT_PAGES = 1000;
 
 /**
  * Open (creating if needed) the Concord SQLite database at `filename`, enable
@@ -28,6 +29,10 @@ export function openDatabase(filename: string): ConcordDatabase {
   // before any statement that can contend, including the journal-mode switch.
   db.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
   enableWal(db);
+  if (filename !== ':memory:') {
+    db.pragma('synchronous = NORMAL');
+    db.pragma(`wal_autocheckpoint = ${String(WAL_AUTOCHECKPOINT_PAGES)}`);
+  }
   // Enforcement stays off while migrating: rebuilding a referenced table is
   // only possible without it, and SQLite ignores the pragma inside a transaction.
   db.pragma('foreign_keys = OFF');

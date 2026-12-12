@@ -98,6 +98,16 @@ export interface AgentMessageRepository {
    */
   requeueSession(agentId: string, session: string): AgentMessageRecord[];
   /**
+   * Return specific delivered-but-unread messages for `agentId` back to `sent`
+   * (e.g. when a background wake command fails with a transient lock conflict
+   * or launcher error before the session actually received them).
+   */
+  requeueByIds(
+    agentId: string,
+    messageIds: readonly string[],
+    reason?: string,
+  ): AgentMessageRecord[];
+  /**
    * Settle what time alone has decided, before any receipt is shown:
    * - a delivered, unread message (monitor or adapter) whose recipient is no longer reachable (no
    *   live endpoint and no live receiver: its session ended without saying
@@ -356,6 +366,21 @@ export function createAgentMessageRepository(
     return requeueRows(rawListSchema.parse(raw).map(parseAgentMessageRow));
   }
 
+  function requeueByIds(
+    agentId: string,
+    messageIds: readonly string[],
+    reason = 'wake_failed',
+  ): AgentMessageRecord[] {
+    const candidates: AgentMessageRecord[] = [];
+    for (const messageId of new Set(messageIds)) {
+      const msg = get(messageId);
+      if (msg === undefined) continue;
+      if (msg.recipientAgentId !== agentId || msg.status !== 'delivered') continue;
+      candidates.push(msg);
+    }
+    return requeueRows(candidates, reason);
+  }
+
   function requeueRows(
     messages: readonly AgentMessageRecord[],
     reason?: string,
@@ -407,6 +432,7 @@ export function createAgentMessageRepository(
   const markReadByEvidenceTransaction = db.transaction(markReadByEvidence);
   const requeueTransaction = db.transaction(requeueUnread);
   const requeueSessionTransaction = db.transaction(requeueSession);
+  const requeueByIdsTransaction = db.transaction(requeueByIds);
   const sweepTransaction = db.transaction(sweepStale);
   const hasStale = db.transaction(
     (now: string) =>
@@ -477,6 +503,9 @@ export function createAgentMessageRepository(
     },
     requeueSession(agentId, session) {
       return requeueSessionTransaction.immediate(agentId, session);
+    },
+    requeueByIds(agentId, messageIds, reason) {
+      return requeueByIdsTransaction.immediate(agentId, messageIds, reason);
     },
     sweepStale(now) {
       // Inspectors can share a read snapshot with an active writer. If any
