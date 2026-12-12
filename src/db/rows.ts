@@ -49,6 +49,7 @@ export const toolNameValues = [
   'dashboard_pr_review',
   'dashboard_pr_merge',
   'dashboard_steer',
+  'cloud_steer',
   'dashboard_channel_archive',
   'dashboard_agent_kick',
 ] as const;

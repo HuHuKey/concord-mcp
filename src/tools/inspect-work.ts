@@ -19,6 +19,11 @@ export type InspectWorkResult =
   | ({ scope: 'message'; viewerAgentId: string | undefined } & ThreadView)
   | ({ scope: 'search' } & SearchView);
 
+export interface InspectWorkOptions {
+  /** Strictly read-only mode (for OAuth read-only tokens): never sweeps or marks reads. */
+  readOnly?: boolean | undefined;
+}
+
 /**
  * `viewer` is who is asking: the session's own agent, or, where Concord cannot
  * see the session, the agent the caller names. Message content is shown only
@@ -29,6 +34,7 @@ export function handleInspectWork(
   repos: Repositories,
   input: InspectWorkInput,
   sessionAgentId?: string,
+  options?: InspectWorkOptions,
 ): InspectWorkResult {
   const scoped = [input.task_id, input.message_id, input.query].filter(
     (value) => value !== undefined,
@@ -48,14 +54,19 @@ export function handleInspectWork(
   if (input.inbox_before !== undefined && (scoped.length !== 0 || input.agent_id === undefined)) {
     throw new Error('inbox_before applies only with an agent_id inbox.');
   }
+  const readOnly = options?.readOnly === true;
   const viewer: Viewer | undefined =
     sessionAgentId !== undefined
-      ? { agentId: sessionAgentId, verified: true }
+      ? { agentId: sessionAgentId, verified: !readOnly }
       : input.agent_id === undefined
         ? undefined
         : { agentId: input.agent_id, verified: false };
   // A private inbox shows presence only. Other scopes may show a receipt.
-  if (scoped.length > 0 || input.agent_id === undefined || viewer?.agentId === input.agent_id) {
+  // Strictly read-only callers (OAuth progress:read) never mutate the DB.
+  if (
+    !readOnly &&
+    (scoped.length > 0 || input.agent_id === undefined || viewer?.agentId === input.agent_id)
+  ) {
     repos.agentMessages.sweepStale();
   }
   if (input.task_id !== undefined) {

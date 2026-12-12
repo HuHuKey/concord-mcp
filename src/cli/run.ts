@@ -130,6 +130,7 @@ const COMMANDS: ReadonlyMap<string, () => Promise<RegisterCommand>> = new Map<
   ],
   ['export', async () => (await import('./commands/export.js')).registerExportCommand],
   ['doctor', async () => (await import('./commands/doctor.js')).registerDoctorCommand],
+  ['serve', async () => (await import('./commands/serve.js')).registerServeCommand],
   ['cloud', async () => (await import('./commands/cloud.js')).registerCloudCommand],
 ]);
 
