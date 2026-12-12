@@ -17,6 +17,81 @@ const responseSchema = z
   .loose();
 
 const DEFAULT_INITIALIZE_TIMEOUT_MS = 10_000;
+const ACTIVE_TURN_STATUSES = new Set(['inProgress', 'in_progress', 'running', 'started', 'active']);
+
+const turnEntrySchema = z
+  .object({
+    id: z.string(),
+    status: z.string().optional(),
+  })
+  .loose();
+
+const turnsPageSchema = z
+  .object({
+    data: z.array(turnEntrySchema).optional(),
+  })
+  .loose();
+
+const resumeResultSchema = z
+  .object({
+    activeTurnId: z.string().optional(),
+    active_turn_id: z.string().optional(),
+    turn: turnEntrySchema.optional(),
+    initialTurnsPage: turnsPageSchema.nullable().optional(),
+    data: z.array(turnEntrySchema).optional(),
+    thread: z
+      .object({
+        activeTurnId: z.string().optional(),
+        active_turn_id: z.string().optional(),
+        turns: z.array(turnEntrySchema).optional(),
+      })
+      .loose()
+      .optional(),
+  })
+  .loose();
+
+function findActiveTurnInList(
+  turns: readonly z.infer<typeof turnEntrySchema>[] | undefined,
+): string | undefined {
+  if (turns === undefined) return undefined;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (turn?.status !== undefined && ACTIVE_TURN_STATUSES.has(turn.status)) {
+      return turn.id;
+    }
+  }
+  return undefined;
+}
+
+function extractActiveTurnIdFromResume(value: unknown): string | undefined {
+  const parsed = resumeResultSchema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const data = parsed.data;
+  const direct =
+    data.activeTurnId ??
+    data.active_turn_id ??
+    data.thread?.activeTurnId ??
+    data.thread?.active_turn_id;
+  if (direct !== undefined && direct.trim() !== '') return direct;
+  if (
+    data.turn !== undefined &&
+    (data.turn.status === undefined || ACTIVE_TURN_STATUSES.has(data.turn.status))
+  ) {
+    return data.turn.id;
+  }
+  return (
+    findActiveTurnInList(data.thread?.turns) ??
+    findActiveTurnInList(data.initialTurnsPage?.data) ??
+    findActiveTurnInList(data.data)
+  );
+}
+
+export interface CodexDaemonClientOptions {
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly sockPath?: string | undefined;
+  /** Default per-RPC timeout when `request()` is called without an explicit timeoutMs. */
+  readonly requestTimeoutMs?: number | undefined;
+}
 
 interface PendingRequest {
   resolve(value: unknown): void;
@@ -105,6 +180,7 @@ export class CodexDaemonClient {
     private readonly args: readonly string[] = ['app-server', 'proxy'],
     private readonly remoteUrl = process.env['CONCORD_CODEX_APP_SERVER_URL'],
     private readonly initializeTimeoutMs = DEFAULT_INITIALIZE_TIMEOUT_MS,
+    private readonly options: CodexDaemonClientOptions = {},
   ) {}
 
   currentTurnId(): string | undefined {
@@ -134,22 +210,63 @@ export class CodexDaemonClient {
     this.notify('initialized', {});
   }
 
-  async resumeThread(threadId: string): Promise<void> {
-    await this.request('thread/resume', { threadId });
+  async resumeThread(threadId: string, options?: { light?: boolean }): Promise<void> {
+    let result: unknown;
+    if (options?.light === true) {
+      try {
+        result = await this.request(
+          'thread/resume',
+          {
+            threadId,
+            excludeTurns: true,
+            initialTurnsPage: { limit: 4, sortDirection: 'desc' },
+          },
+          this.initializeTimeoutMs,
+        );
+      } catch (error) {
+        if (this.child === undefined && this.socket === undefined) throw error;
+        result = await this.request('thread/resume', { threadId }, this.initializeTimeoutMs);
+      }
+    } else {
+      result = await this.request('thread/resume', { threadId }, this.initializeTimeoutMs);
+    }
+    const activeTurn = extractActiveTurnIdFromResume(result);
+    if (activeTurn !== undefined) {
+      this.activeTurnId = activeTurn;
+    }
+  }
+
+  /** Probe `thread/turns/list` (Codex 0.177+) to refresh `activeTurnId` after a turn race. */
+  async refreshActiveTurn(threadId: string): Promise<string | undefined> {
+    try {
+      const result = await this.request(
+        'thread/turns/list',
+        { threadId, limit: 4, sortDirection: 'desc' },
+        this.options.requestTimeoutMs ?? this.initializeTimeoutMs,
+      );
+      const activeTurn = extractActiveTurnIdFromResume(result);
+      if (activeTurn !== undefined) {
+        this.activeTurnId = activeTurn;
+      }
+      return activeTurn;
+    } catch {
+      return undefined;
+    }
   }
 
   request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
     if (this.child === undefined && this.socket === undefined) {
       return Promise.reject(new Error('Codex app-server is not connected.'));
     }
+    const effectiveTimeout = timeoutMs ?? this.options.requestTimeoutMs;
     const id = this.nextId;
     this.nextId += 1;
     return new Promise((resolve, reject) => {
       const pending: PendingRequest = { resolve, reject };
-      if (timeoutMs !== undefined) {
+      if (effectiveTimeout !== undefined && effectiveTimeout > 0) {
         pending.timer = setTimeout(() => {
-          this.failPending(id, this.timeoutError(timeoutMs));
-        }, timeoutMs);
+          this.failPending(id, this.timeoutError(method, effectiveTimeout));
+        }, effectiveTimeout);
       }
       this.pending.set(id, pending);
       this.send({ id, method, params });
@@ -163,15 +280,23 @@ export class CodexDaemonClient {
     this.socket = undefined;
   }
 
-  private timeoutError(timeoutMs: number): Error {
-    const target = [this.command, ...this.args].join(' ');
+  private effectiveProxyArgs(): string[] {
+    const sockPath = this.options.sockPath?.trim();
+    if (sockPath !== undefined && sockPath !== '' && !this.args.includes('--sock')) {
+      return [...this.args, '--sock', sockPath];
+    }
+    return [...this.args];
+  }
+
+  private timeoutError(method: string, timeoutMs: number): Error {
+    const target = [this.command, ...this.effectiveProxyArgs()].join(' ');
     return new Error(
-      `Codex app-server initialize timed out after ${String(timeoutMs)}ms (${target}).`,
+      `Codex app-server ${method} timed out after ${String(timeoutMs)}ms (${target}).`,
     );
   }
 
   private handshakeTimeoutError(timeoutMs: number): Error {
-    const target = [this.command, ...this.args].join(' ');
+    const target = [this.command, ...this.effectiveProxyArgs()].join(' ');
     return new Error(
       `Codex app-server WebSocket handshake timed out after ${String(timeoutMs)}ms (${target}).`,
     );
@@ -187,13 +312,30 @@ export class CodexDaemonClient {
 
   private async connectSocket(url: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
       const socket = new WebSocket(url);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        socket.close();
+        reject(
+          new Error(
+            `Codex app-server WebSocket handshake timed out after ${String(this.initializeTimeoutMs)}ms (${url}).`,
+          ),
+        );
+      }, this.initializeTimeoutMs);
       const fail = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         reject(new Error(`Unable to connect to Codex app-server at ${url}.`));
       };
       socket.addEventListener(
         'open',
         () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           this.socket = socket;
           resolve();
         },
@@ -210,17 +352,28 @@ export class CodexDaemonClient {
   }
 
   private connectProxy(): Promise<void> {
-    const child = spawn(this.command, [...this.args], {
+    const proxyArgs = this.effectiveProxyArgs();
+    const child = spawn(this.command, proxyArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(this.options.env !== undefined ? { env: this.options.env } : {}),
     });
     this.child = child;
-    child.stderr.resume();
+    let stderrTail = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-2048);
+    });
     child.once('error', (error) => {
       this.failAll(error);
     });
     child.once('exit', (code) => {
-      this.failAll(new Error(`Codex app-server exited (${String(code)}).`));
+      const detail = stderrTail.trim();
+      this.failAll(
+        new Error(
+          `Codex app-server exited (${String(code)})${detail !== '' ? `: ${detail}` : ''}.`,
+        ),
+      );
     });
     const stream = proxyStdio(child);
     const options: ClientRequestArgs = {

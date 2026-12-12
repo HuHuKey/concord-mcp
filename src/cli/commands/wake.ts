@@ -1,114 +1,118 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import type { Command } from '@commander-js/extra-typings';
+import { z } from 'zod';
 
-import { findRepoRoot } from '../../config/paths.js';
 import { openRepositories } from '../../db/index.js';
+import { resolveStore } from '../../workspaces/store.js';
+import { isSubagentHook, observeHookEvent, parseObservedHook } from './inbox-observe.js';
+import {
+  attemptCodexAppServerWake,
+  extractPromptAgentIdHint,
+  reconcileHookToolIdentity,
+  shouldPreferCodexAppServerWake,
+} from './wake-codex.js';
+import {
+  buildResumeCommand,
+  buildWakeChildEnv,
+  buildWakePrompt,
+  classifyWakeFailure,
+  concordBinArgs,
+  DEFAULT_WAKE_TIMEOUT_MS,
+  deriveWakeAgentId,
+  extractAllMonitorMessageIds,
+  extractMonitorMessageIds,
+  findCodexHomeForSession,
+  findConcordRepo,
+  heartbeatWakeReceiver,
+  LEAVE_PATTERN,
+  logFileFor,
+  markerFileFor,
+  markWakeMessagesRead,
+  optOutFileFor,
+  parseWakeProvider,
+  pidFileFor,
+  readLivePid,
+  readWakeMeta,
+  requeueFailedWakeMessages,
+  resolveDeepseekWakeMode,
+  resolveWakeTimeoutMs,
+  resumeHintFor,
+  runResumeAsync,
+  runWatchOnceAsync,
+  sessionIdentityBinding,
+  shouldAutoJoinConcord,
+  sleepInterruptible,
+  stopWatcher,
+  terminateWatcherPid,
+  wakeExecutablePath,
+  writeWakeMeta,
+  type WakeFailureInfo,
+  type WakeProvider,
+} from './wake-helpers.js';
 
-export const WAKE_PROVIDERS = ['codex', 'codebuddy', 'qoder', 'deepseek'] as const;
-export type WakeProvider = (typeof WAKE_PROVIDERS)[number];
+export {
+  attemptCodexAppServerWake,
+  codexAppServerSocketForHome,
+  deliverViaCodexAppServer,
+  extractConcordIdentityFromTranscript,
+  extractConcordToolIdentity,
+  extractPromptAgentIdHint,
+  findCodexAppServerSocket,
+  hasCodexActiveWriterLock,
+  reconcileHookToolIdentity,
+  shouldPreferCodexAppServerWake,
+} from './wake-codex.js';
+export {
+  buildResumeCommand,
+  buildWakeChildEnv,
+  buildWakePrompt,
+  classifyWakeFailure,
+  DEFAULT_WAKE_TIMEOUT_MS,
+  deriveWakeAgentId,
+  extractAllMonitorMessageIds,
+  extractErrorSnippet,
+  extractMonitorMessageIds,
+  findCodexHomeForSession,
+  findConcordRepo,
+  heartbeatWakeReceiver,
+  markWakeMessagesRead,
+  requeueFailedWakeMessages,
+  resolveDeepseekWakeMode,
+  resolveWakeTimeoutMs,
+  sessionIdentityBinding,
+  shouldAutoJoinConcord,
+  stopWatcher,
+  stopWatchersForAgent,
+  WAKE_PROVIDERS,
+  wakeExecutablePath,
+  type ResumeCommandOptions,
+  type ResumeCommandSpec,
+  type WakeFailureInfo,
+  type WakeProvider,
+  type WakeSessionMeta,
+} from './wake-helpers.js';
 
-/** Default per-turn wake execution timeout: 60 minutes (0 disables timeout). */
-export const DEFAULT_WAKE_TIMEOUT_MS = 3_600_000;
 /** Generous stdout/stderr buffer so long coding/test runs don't fail with ENOBUFS. */
 const WAKE_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const WAKE_FAILURE_NOTICE_PREFIX = '【系统通知：后台执行';
 
-export function resolveWakeTimeoutMs(
-  cliOption?: string | undefined,
-  envValue: string | undefined = process.env['CONCORD_WAKE_TIMEOUT_MS'],
-): number {
-  const raw = cliOption !== undefined && cliOption.trim() !== '' ? cliOption : envValue;
-  if (raw === undefined || raw.trim() === '') return DEFAULT_WAKE_TIMEOUT_MS;
-  const parsed = Number.parseInt(raw.trim(), 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_WAKE_TIMEOUT_MS;
-  return parsed;
-}
+const hookPayloadSchema = z
+  .object({
+    session_id: z.string().optional(),
+    sessionId: z.string().optional(),
+    cwd: z.string().optional(),
+    prompt: z.string().optional(),
+    user_prompt: z.string().optional(),
+    message: z.string().optional(),
+  })
+  .loose();
 
-export function extractMonitorMessageIds(monitorOutput: string): string[] {
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const line of monitorOutput.split(/\r?\n/u)) {
-    const match = line.match(/^\[concord from [^\]]+\sid=([^\s\]]+)(\sno-reply-needed)?\]/u);
-    if (match === null) continue;
-    if (match[2] !== undefined) continue;
-    const id = match[1];
-    if (id !== undefined && !seen.has(id)) {
-      seen.add(id);
-      ids.push(id);
-    }
-  }
-  return ids;
-}
-
-export interface WakeFailureInfo {
-  kind: 'timeout' | 'signal' | 'error' | 'exit';
-  summary: string;
-}
-
-export function classifyWakeFailure(
-  res: {
-    status: number | null;
-    signal: NodeJS.Signals | null;
-    error?: Error | undefined;
-    stderr?: string | null | undefined;
-  },
-  timeoutMs: number,
-): WakeFailureInfo | undefined {
-  const err = res.error as (NodeJS.ErrnoException & Error) | undefined;
-  if (err !== undefined) {
-    if (err.code === 'ETIMEDOUT') {
-      const minutes = Math.round(timeoutMs / 60_000);
-      return {
-        kind: 'timeout',
-        summary: `ETIMEDOUT（超过 ${String(minutes)} 分钟 / ${String(timeoutMs)}ms 上限）`,
-      };
-    }
-    return {
-      kind: 'error',
-      summary: `${err.code ?? err.name}: ${err.message}`,
-    };
-  }
-  if (res.signal !== null) {
-    return {
-      kind: 'signal',
-      summary: `被信号 ${res.signal} 终止`,
-    };
-  }
-  if (res.status !== 0) {
-    const snippet = (res.stderr ?? '').trim().slice(0, 300);
-    return {
-      kind: 'exit',
-      summary: `非零退出（code=${String(res.status)}）${snippet ? `: ${snippet}` : ''}`,
-    };
-  }
-  return undefined;
-}
-
-function resumeHintFor(provider: WakeProvider, session: string): string {
-  switch (provider) {
-    case 'codebuddy':
-      return `codebuddy -r ${session}`;
-    case 'codex':
-      return `codex exec resume ${session}`;
-    case 'qoder':
-      return `qodercli --resume ${session}`;
-    case 'deepseek':
-      return `dsh-assign -s ${session}`;
-  }
-}
+type HookPayload = z.infer<typeof hookPayloadSchema>;
 
 function notifyWakeFailure(options: {
   repoRoot: string;
@@ -120,13 +124,13 @@ function notifyWakeFailure(options: {
   elapsedMs: number;
 }): void {
   const { repoRoot, agentId, provider, session, monitorOutput, failure, elapsedMs } = options;
-  const dbPath = join(repoRoot, '.concord', 'concord.db');
-  if (!existsSync(dbPath)) return;
+  const store = resolveStore(repoRoot, { ...process.env, CONCORD_REPO_ROOT: repoRoot });
+  if (!existsSync(store.databasePath)) return;
 
   const messageIds = extractMonitorMessageIds(monitorOutput);
   if (messageIds.length === 0) return;
 
-  const repos = openRepositories(dbPath);
+  const repos = openRepositories(store.databasePath, store.project);
   try {
     const targets = new Map<
       string,
@@ -179,166 +183,6 @@ function notifyWakeFailure(options: {
   }
 }
 
-const JOIN_PATTERN =
-  /(?:^|\s)\/concord\b|(?:加入|接入|连接|启动|开启|注册|打开|启用)\s*concord|concord\s*(?:协作|协同|加入|接入|上线|监听|唤醒|注册)|\b(?:join|connect|enable|start)\s+concord\b|\bconcord\s+(?:join|connect|enable|start|watch|wake)\b/iu;
-const DELEGATED_TASK_PATTERN = /\bCONCORD_AGENT_ID\s*=|^\s*【[^】]*\([a-z0-9_-]+:[a-f0-9]{6,}\)/u;
-const LEAVE_PATTERN =
-  /(?:退出|离开|断开|关闭)\s*concord|\b(?:leave|exit|quit|disconnect|stop)\s+concord\b/iu;
-
-export function shouldAutoJoinConcord(prompt: string): boolean {
-  const trimmed = prompt.trim();
-  if (!trimmed) return false;
-  if (DELEGATED_TASK_PATTERN.test(trimmed)) return false;
-  if (/(?:不要|别|勿|无需|不用)\s*(?:加入|接入|新建|开启|启动)\s*concord/iu.test(trimmed)) {
-    return false;
-  }
-  return JOIN_PATTERN.test(trimmed);
-}
-
-function isWakeProvider(value: string): value is WakeProvider {
-  return (WAKE_PROVIDERS as readonly string[]).includes(value);
-}
-
-function parseProvider(value: string): WakeProvider {
-  if (!isWakeProvider(value)) {
-    throw new Error(`Unsupported wake provider "${value}". Use one of: ${WAKE_PROVIDERS.join(', ')}`);
-  }
-  return value;
-}
-
-/** Avoid treating ~/.dsh/profiles/* as a real project workspace. */
-function isProfileDir(dir: string): boolean {
-  const normalized = resolve(dir);
-  const profilesPrefix = resolve(join(homedir(), '.dsh', 'profiles'));
-  return normalized === profilesPrefix || normalized.startsWith(`${profilesPrefix}/`);
-}
-
-/** Find the enclosing Concord repository root (must already contain `.concord/`). */
-export function findConcordRepo(startDir: string): string | undefined {
-  if (isProfileDir(startDir)) return undefined;
-  let current = resolve(startDir);
-  while (true) {
-    if (isProfileDir(current)) return undefined;
-    if (existsSync(join(current, '.concord'))) {
-      return current;
-    }
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  const gitRoot = findRepoRoot(startDir);
-  if (gitRoot !== undefined && !isProfileDir(gitRoot) && existsSync(join(gitRoot, '.concord'))) {
-    return gitRoot;
-  }
-  return undefined;
-}
-
-function safeFilePart(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]/gu, '_').slice(0, 80);
-}
-
-/** Deterministic Concord agent_id derived from provider + session_id (matches Concord's hash). */
-export function deriveWakeAgentId(provider: WakeProvider, sessionId: string): string {
-  const digest = createHash('sha256').update(sessionId).digest('hex').slice(0, 8);
-  return `${provider}:${digest}`;
-}
-
-function wakeDir(repoRoot: string): string {
-  const dir = join(repoRoot, '.concord', 'wake');
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-function pidFileFor(repoRoot: string, provider: WakeProvider, sessionId: string): string {
-  return join(wakeDir(repoRoot), `${provider}-${safeFilePart(sessionId)}.pid`);
-}
-
-function markerFileFor(repoRoot: string, provider: WakeProvider, sessionId: string): string {
-  return join(wakeDir(repoRoot), `${provider}-${safeFilePart(sessionId)}.opted-in`);
-}
-
-function logFileFor(repoRoot: string, provider: WakeProvider, sessionId: string): string {
-  return join(wakeDir(repoRoot), `${provider}-${safeFilePart(sessionId)}.log`);
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readLivePid(pidPath: string): number | undefined {
-  if (!existsSync(pidPath)) return undefined;
-  try {
-    const raw = readFileSync(pidPath, 'utf8').trim();
-    const pid = Number.parseInt(raw, 10);
-    if (isPidAlive(pid)) return pid;
-  } catch {
-    // ignore stale/unreadable pid file
-  }
-  rmSync(pidPath, { force: true });
-  return undefined;
-}
-
-export function buildWakePrompt(inboxOutput: string): string {
-  return (
-    '你收到来自同一工作区其他智能体的 Concord 实时消息。\n' +
-    '请仔细阅读，仅在你被委派的职责范围内处理，并统一使用中文通过 Concord `update_work` 回复' +
-    '（若职责明确且尚未设置别名，请先调用 `set_alias` 按委派职责设置简短中文别名）：\n\n' +
-    inboxOutput.trim()
-  );
-}
-
-export interface ResumeCommandSpec {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly stdin?: string;
-}
-
-/** Build the provider-specific resume/dispatch command for waking an idle session. */
-export function buildResumeCommand(
-  provider: WakeProvider,
-  sessionId: string,
-  repoRoot: string,
-  prompt: string,
-): ResumeCommandSpec {
-  switch (provider) {
-    case 'codex':
-      return {
-        command: 'codex',
-        args: ['exec', 'resume', sessionId, prompt],
-      };
-    case 'codebuddy':
-      return {
-        command: 'codebuddy',
-        args: ['-r', sessionId, '-p', prompt, '--port', '0', '--output-format', 'text'],
-      };
-    case 'qoder':
-      return {
-        command: 'qodercli',
-        args: ['--resume', sessionId, '-p', prompt, '--output-format', 'text'],
-      };
-    case 'deepseek':
-      return {
-        command: 'dsh-assign',
-        args: ['-s', sessionId, '-C', repoRoot, '--mode', 'queue', '--no-wait'],
-        stdin: prompt,
-      };
-  }
-}
-
-function concordBinArgs(): { command: string; prefix: string[] } {
-  const entry = process.argv[1];
-  if (entry !== undefined && existsSync(entry)) {
-    return { command: process.execPath, prefix: [entry] };
-  }
-  return { command: 'concord', prefix: [] };
-}
-
 function registerSessionWithConcord(
   repoRoot: string,
   provider: WakeProvider,
@@ -349,6 +193,7 @@ function registerSessionWithConcord(
   const payload = JSON.stringify({ session_id: sessionId, cwd: repoRoot });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    PATH: wakeExecutablePath(),
     CONCORD_AGENT_ID: agentId,
     CONCORD_AGENT_KIND: provider,
     CONCORD_REPO_ROOT: repoRoot,
@@ -364,9 +209,13 @@ function registerSessionWithConcord(
       timeout: 15_000,
     },
   );
-  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-  const match = combined.match(new RegExp(`${provider}:[a-zA-Z0-9_-]+`, 'u'));
-  return match?.[0] ?? agentId;
+  const combined = `${result.stdout}\n${result.stderr}`;
+  const exactMatch = /agent `([^`]+)`/u.exec(combined);
+  if (exactMatch?.[1] !== undefined && exactMatch[1].trim() !== '') {
+    return exactMatch[1].trim();
+  }
+  const fallbackMatch = new RegExp(`${provider}:[a-zA-Z0-9._-]+`, 'u').exec(combined);
+  return fallbackMatch?.[0] ?? agentId;
 }
 
 function spawnDetachedWatcher(
@@ -374,127 +223,78 @@ function spawnDetachedWatcher(
   provider: WakeProvider,
   sessionId: string,
   agentId: string,
+  sessionCwd?: string,
 ): number | undefined {
   const pidPath = pidFileFor(repoRoot, provider, sessionId);
+  const meta = readWakeMeta(repoRoot, provider, sessionId);
   const existingPid = readLivePid(pidPath);
   if (existingPid !== undefined) {
-    return existingPid;
+    if (meta.agentId === undefined || meta.agentId === agentId) {
+      return existingPid;
+    }
+    terminateWatcherPid(existingPid);
+    rmSync(pidPath, { force: true });
   }
+  const envCodexHome = process.env['CODEX_HOME']?.trim();
+  const codexHome =
+    provider === 'codex'
+      ? envCodexHome !== undefined && envCodexHome !== ''
+        ? envCodexHome
+        : meta.codexHome
+      : undefined;
+  writeWakeMeta(repoRoot, provider, sessionId, {
+    agentId,
+    ...(sessionCwd !== undefined && sessionCwd !== '' ? { cwd: sessionCwd } : {}),
+    ...(codexHome !== undefined && codexHome !== '' ? { codexHome } : {}),
+  });
   const logPath = logFileFor(repoRoot, provider, sessionId);
   const logFd = openSync(logPath, 'a');
   const { command, prefix } = concordBinArgs();
-  const child = spawn(
-    command,
-    [
-      ...prefix,
-      '-C',
-      repoRoot,
-      'wake',
-      'watch',
-      '--provider',
-      provider,
-      '--session',
-      sessionId,
-      '--agent-id',
-      agentId,
-    ],
-    {
-      cwd: repoRoot,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      env: {
-        ...process.env,
-        CONCORD_AGENT_ID: agentId,
-        CONCORD_AGENT_KIND: provider,
-        CONCORD_REPO_ROOT: repoRoot,
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: wakeExecutablePath(),
+    CONCORD_AGENT_ID: agentId,
+    CONCORD_AGENT_KIND: provider,
+    CONCORD_REPO_ROOT: repoRoot,
+  };
+  if (provider === 'codex') {
+    delete childEnv['CODEX_THREAD_ID'];
+    delete childEnv['CODEX_SESSION_ID'];
+    delete childEnv['CODEX_TOOL_CALL_ID'];
+    delete childEnv['CODEX_CI'];
+    if (codexHome !== undefined && codexHome !== '') childEnv['CODEX_HOME'] = codexHome;
+  }
+  try {
+    const child = spawn(
+      command,
+      [
+        ...prefix,
+        '-C',
+        repoRoot,
+        'wake',
+        'watch',
+        '--provider',
+        provider,
+        '--session',
+        sessionId,
+        '--agent-id',
+        agentId,
+      ],
+      {
+        cwd: repoRoot,
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        env: childEnv,
       },
-    },
-  );
-  child.unref();
-  return child.pid;
-}
-
-function disconnectAgentInDb(repoRoot: string, agentId: string): void {
-  const dbPath = join(repoRoot, '.concord', 'concord.db');
-  if (!existsSync(dbPath)) return;
-  const repos = openRepositories(dbPath);
-  try {
-    const ep = repos.agentEndpoints.getByAgent(agentId);
-    if (ep !== undefined) {
-      repos.agentEndpoints.clearReceiver(ep.endpointId);
-      repos.agentEndpoints.disconnect(ep.endpointId);
+    );
+    if (child.pid !== undefined) {
+      writeFileSync(pidPath, `${String(child.pid)}\n`, 'utf8');
     }
-    const existing = repos.agents.get(agentId);
-    if (existing !== undefined) {
-      repos.agents.upsert({
-        agentId: existing.agentId,
-        kind: existing.kind,
-        status: 'done',
-      });
-    }
-  } catch {
-    // Never fail watcher teardown if DB is locked or unavailable
+    child.unref();
+    return child.pid;
   } finally {
-    repos.db.close();
+    closeSync(logFd);
   }
-}
-
-export function stopWatcher(repoRoot: string, provider: WakeProvider, sessionId: string): boolean {
-  const pidPath = pidFileFor(repoRoot, provider, sessionId);
-  const markerPath = markerFileFor(repoRoot, provider, sessionId);
-  const agentId = existsSync(markerPath)
-    ? readFileSync(markerPath, 'utf8').trim() || deriveWakeAgentId(provider, sessionId)
-    : deriveWakeAgentId(provider, sessionId);
-  rmSync(markerPath, { force: true });
-  disconnectAgentInDb(repoRoot, agentId);
-  const pid = readLivePid(pidPath);
-  if (pid === undefined) {
-    rmSync(pidPath, { force: true });
-    return false;
-  }
-  try {
-    process.kill(pid, 'SIGTERM');
-  } catch {
-    // already exited
-  }
-  rmSync(pidPath, { force: true });
-  return true;
-}
-
-/** Stop any local wake watcher(s) belonging to `agentId` under `<repoRoot>/.concord/wake/`. */
-export function stopWatchersForAgent(repoRoot: string, agentId: string): number {
-  const dir = join(repoRoot, '.concord', 'wake');
-  if (!existsSync(dir)) return 0;
-  let stopped = 0;
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith('.opted-in')) continue;
-    const markerPath = join(dir, name);
-    try {
-      const storedId = readFileSync(markerPath, 'utf8').trim();
-      if (storedId !== agentId) continue;
-      rmSync(markerPath, { force: true });
-      const pidPath = join(dir, `${name.slice(0, -'.opted-in'.length)}.pid`);
-      const pid = readLivePid(pidPath);
-      if (pid !== undefined) {
-        try {
-          process.kill(pid, 'SIGTERM');
-        } catch {
-          // ignore
-        }
-        rmSync(pidPath, { force: true });
-        stopped += 1;
-      }
-    } catch {
-      // ignore unreadable marker
-    }
-  }
-  return stopped;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolveSleep) => {
-    setTimeout(resolveSleep, ms);
-  });
 }
 
 async function runWakeWatch(options: {
@@ -507,19 +307,59 @@ async function runWakeWatch(options: {
   wakeTimeoutMs: number;
 }): Promise<void> {
   const { provider, session, repoRoot, intervalMs, maxIdleSeconds, wakeTimeoutMs } = options;
-  const pidPath = pidFileFor(repoRoot, provider, session);
-  const existingPid = readLivePid(pidPath);
-  if (existingPid !== undefined && existingPid !== process.pid) {
-    process.stderr.write(
-      `[concord-wake] Watcher already running for ${provider}:${session} (pid=${String(existingPid)})\n`,
-    );
+  const storePath = resolveStore(repoRoot, { ...process.env, CONCORD_REPO_ROOT: repoRoot })
+    .databasePath;
+  if (!existsSync(storePath)) {
+    process.stderr.write(`[concord-wake] Concord store missing at ${storePath}; exiting.\n`);
     return;
   }
+  const pidPath = pidFileFor(repoRoot, provider, session);
+  const meta = readWakeMeta(repoRoot, provider, session);
+  const existingPid = readLivePid(pidPath);
+  if (existingPid !== undefined && existingPid !== process.pid) {
+    if (
+      options.agentId !== undefined &&
+      meta.agentId !== undefined &&
+      meta.agentId !== options.agentId
+    ) {
+      terminateWatcherPid(existingPid);
+      rmSync(pidPath, { force: true });
+    } else {
+      process.stderr.write(
+        `[concord-wake] Watcher already running for ${provider}:${session} (pid=${String(existingPid)})\n`,
+      );
+      return;
+    }
+  }
+
+  const existingBinding = sessionIdentityBinding(repoRoot, provider, session);
+  const selectedAgent = options.agentId ?? existingBinding ?? deriveWakeAgentId(provider, session);
+  sessionIdentityBinding(repoRoot, provider, session, selectedAgent, {
+    rebind:
+      options.agentId !== undefined &&
+      existingBinding !== undefined &&
+      existingBinding !== options.agentId,
+  });
 
   writeFileSync(pidPath, `${String(process.pid)}\n`, 'utf8');
-  let stopping = false;
+  const watchState: {
+    stopping: boolean;
+    activeWatchChild: ReturnType<typeof spawn> | undefined;
+    activeResumeChild: ReturnType<typeof spawn> | undefined;
+  } = {
+    stopping: false,
+    activeWatchChild: undefined,
+    activeResumeChild: undefined,
+  };
   const cleanup = () => {
-    stopping = true;
+    watchState.stopping = true;
+    for (const child of [watchState.activeWatchChild, watchState.activeResumeChild]) {
+      try {
+        child?.kill('SIGTERM');
+      } catch {
+        // ignore child cleanup error
+      }
+    }
     try {
       if (existsSync(pidPath) && readFileSync(pidPath, 'utf8').trim() === String(process.pid)) {
         rmSync(pidPath, { force: true });
@@ -538,8 +378,16 @@ async function runWakeWatch(options: {
   });
 
   const resolvedAgentId =
-    options.agentId ??
-    registerSessionWithConcord(repoRoot, provider, session, deriveWakeAgentId(provider, session));
+    options.agentId ?? registerSessionWithConcord(repoRoot, provider, session, selectedAgent);
+
+  let activeCodexHome =
+    provider === 'codex'
+      ? (meta.codexHome ?? process.env['CODEX_HOME']?.trim() ?? findCodexHomeForSession(session))
+      : undefined;
+  writeWakeMeta(repoRoot, provider, session, {
+    agentId: resolvedAgentId,
+    ...(activeCodexHome !== undefined && activeCodexHome !== '' ? { codexHome: activeCodexHome } : {}),
+  });
 
   process.stderr.write(
     `[concord-wake] Watching ${resolvedAgentId} (session=${session}, repo=${repoRoot}, pid=${String(process.pid)}, wakeTimeoutMs=${String(wakeTimeoutMs)})\n`,
@@ -547,9 +395,15 @@ async function runWakeWatch(options: {
 
   const { command, prefix } = concordBinArgs();
   let lastActivityAt = Date.now();
+  let consecutiveRecoverableFailures = 0;
 
+  const isStopping = (): boolean => watchState.stopping;
   try {
-    while (!stopping) {
+    while (!isStopping()) {
+      if (!existsSync(storePath)) {
+        process.stderr.write(`[concord-wake] Store removed at ${storePath}; exiting.\n`);
+        break;
+      }
       if (maxIdleSeconds > 0 && Date.now() - lastActivityAt > maxIdleSeconds * 1000) {
         process.stderr.write(
           `[concord-wake] Idle timeout (${String(maxIdleSeconds)}s) reached for ${resolvedAgentId}; exiting.\n`,
@@ -557,7 +411,7 @@ async function runWakeWatch(options: {
         break;
       }
 
-      const watchResult = spawnSync(
+      const watchResult = await runWatchOnceAsync(
         command,
         [
           ...prefix,
@@ -575,59 +429,198 @@ async function runWakeWatch(options: {
         ],
         {
           cwd: repoRoot,
-          encoding: 'utf8',
           env: {
             ...process.env,
+            PATH: wakeExecutablePath(),
             CONCORD_AGENT_ID: resolvedAgentId,
             CONCORD_AGENT_KIND: provider,
             CONCORD_REPO_ROOT: repoRoot,
           },
         },
+        (child) => {
+          watchState.activeWatchChild = child;
+        },
       );
 
-      if (stopping) break;
+      if (isStopping()) break;
 
-      const output = (watchResult.stdout ?? '').trim();
+      const output = watchResult.stdout.trim();
       if (watchResult.status === 0 && output.length > 0) {
         lastActivityAt = Date.now();
         const prompt = buildWakePrompt(output);
-        const spec = buildResumeCommand(provider, session, repoRoot, prompt);
-        process.stderr.write(
-          `[concord-wake] Waking ${resolvedAgentId} via ${spec.command} (${output.length} chars)\n`,
-        );
-        const wakeStartedAt = Date.now();
-        const wakeRes = spawnSync(spec.command, [...spec.args], {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          maxBuffer: WAKE_MAX_BUFFER_BYTES,
-          ...(spec.stdin === undefined ? {} : { input: spec.stdin }),
-          ...(wakeTimeoutMs > 0 ? { timeout: wakeTimeoutMs } : {}),
-          env: {
-            ...process.env,
-            CONCORD_AGENT_ID: resolvedAgentId,
-            CONCORD_AGENT_KIND: provider,
-            CONCORD_REPO_ROOT: repoRoot,
-            CONCORD_WAKE_TURN: '1',
-          },
+        const claimedIds = extractAllMonitorMessageIds(output);
+        const latestMeta = readWakeMeta(repoRoot, provider, session);
+        const sessionCwd =
+          latestMeta.cwd !== undefined &&
+          latestMeta.cwd.trim() !== '' &&
+          existsSync(latestMeta.cwd)
+            ? latestMeta.cwd
+            : repoRoot;
+        const remoteUrl =
+          provider === 'codex' ? process.env['CONCORD_CODEX_APP_SERVER_URL']?.trim() : undefined;
+        const dshMode =
+          provider === 'deepseek' ? resolveDeepseekWakeMode(repoRoot, claimedIds) : undefined;
+        const spec = buildResumeCommand(provider, session, sessionCwd, prompt, {
+          ...(provider === 'codex'
+            ? {
+                allSessions: true,
+                useStdin: true,
+                ...(remoteUrl !== undefined && remoteUrl !== '' ? { remoteUrl } : {}),
+              }
+            : {}),
+          ...(dshMode !== undefined ? { mode: dshMode } : {}),
         });
+        process.stderr.write(
+          `[concord-wake] Waking ${resolvedAgentId} via ${spec.command}${dshMode ? ` (mode=${dshMode})` : ''} in ${sessionCwd} (${String(output.length)} chars)\n`,
+        );
+
+        const runResume = (codexHomeOverride?: string) =>
+          runResumeAsync(
+            spec.command,
+            spec.args,
+            {
+              cwd: sessionCwd,
+              stdin: spec.stdin,
+              timeoutMs: wakeTimeoutMs,
+              maxBufferBytes: WAKE_MAX_BUFFER_BYTES,
+              env: buildWakeChildEnv({
+                provider,
+                agentId: resolvedAgentId,
+                repoRoot,
+                codexHome: codexHomeOverride,
+              }),
+            },
+            (child) => {
+              watchState.activeResumeChild = child;
+            },
+          );
+
+        const tryAppServer = async (reasonTag: string): Promise<boolean> => {
+          const appRes = await attemptCodexAppServerWake({
+            sessionId: session,
+            recipientAgentId: resolvedAgentId,
+            prompt,
+            messageId: claimedIds[0] ?? randomUUID(),
+            remoteUrl,
+            activeCodexHome,
+            buildEnv: (codexHome) =>
+              buildWakeChildEnv({ provider, agentId: resolvedAgentId, repoRoot, codexHome }),
+          });
+          if (isStopping()) return false;
+          if (appRes.delivered) {
+            if (appRes.codexHome !== undefined && appRes.codexHome !== activeCodexHome) {
+              activeCodexHome = appRes.codexHome;
+              writeWakeMeta(repoRoot, provider, session, { codexHome: appRes.codexHome });
+            }
+            heartbeatWakeReceiver(repoRoot, resolvedAgentId, Math.max(30_000, intervalMs * 4));
+            process.stderr.write(
+              `[concord-wake] Delivered to live Codex app-server (${appRes.mode}, receipt=${appRes.receipt ?? 'none'}, via=${reasonTag})\n`,
+            );
+            return true;
+          }
+          if (appRes.reason !== 'no_control_socket') {
+            process.stderr.write(
+              `[concord-wake] Live Codex app-server attempt (${reasonTag}) failed: ${appRes.reason}\n`,
+            );
+          }
+          return false;
+        };
+
+        const wakeStartedAt = Date.now();
+        let deliveredViaAppServer = false;
+        let triedAppServer = false;
+        let failure: WakeFailureInfo | undefined;
+
+        if (
+          provider === 'codex' &&
+          shouldPreferCodexAppServerWake(session, activeCodexHome, remoteUrl)
+        ) {
+          triedAppServer = true;
+          deliveredViaAppServer = await tryAppServer('active_lock_socket');
+          if (isStopping()) break;
+        }
+
+        if (!deliveredViaAppServer) {
+          let wakeRes = await runResume(activeCodexHome);
+          if (isStopping()) break;
+          failure = classifyWakeFailure(wakeRes, wakeTimeoutMs);
+
+          if (provider === 'codex' && failure?.sessionNotFound === true) {
+            const discovered = findCodexHomeForSession(session, homedir(), undefined);
+            if (discovered !== undefined && discovered !== activeCodexHome) {
+              process.stderr.write(
+                `[concord-wake] Session ${session} not found in CODEX_HOME=${activeCodexHome ?? '(default)'}; retrying with CODEX_HOME=${discovered}\n`,
+              );
+              activeCodexHome = discovered;
+              writeWakeMeta(repoRoot, provider, session, { codexHome: discovered });
+              wakeRes = await runResume(activeCodexHome);
+              if (isStopping()) break;
+              failure = classifyWakeFailure(wakeRes, wakeTimeoutMs);
+            }
+          }
+
+          if (provider === 'codex' && failure?.conflict === true && !triedAppServer) {
+            deliveredViaAppServer = await tryAppServer('conflict_fallback');
+            if (isStopping()) break;
+            if (deliveredViaAppServer) failure = undefined;
+          }
+        }
+
         const elapsedMs = Date.now() - wakeStartedAt;
-        const failure = classifyWakeFailure(wakeRes, wakeTimeoutMs);
         if (failure !== undefined) {
           process.stderr.write(
             `[concord-wake] Wake command failed (${failure.kind}, elapsed=${String(elapsedMs)}ms): ${failure.summary}\n`,
           );
-          notifyWakeFailure({
-            repoRoot,
-            agentId: resolvedAgentId,
-            provider,
-            session,
-            monitorOutput: output,
-            failure,
-            elapsedMs,
-          });
+          if (failure.recoverable) {
+            consecutiveRecoverableFailures += 1;
+            const requeued = requeueFailedWakeMessages(
+              repoRoot,
+              resolvedAgentId,
+              claimedIds,
+              failure.conflict === true ? 'codex_active_writer' : 'wake_transient_failure',
+            );
+            const backoffMs = Math.min(
+              60_000,
+              5_000 * 2 ** Math.min(consecutiveRecoverableFailures - 1, 4),
+            );
+            heartbeatWakeReceiver(repoRoot, resolvedAgentId, backoffMs + 15_000);
+            process.stderr.write(
+              `[concord-wake] Requeued ${String(requeued)} message(s) after recoverable failure (#${String(consecutiveRecoverableFailures)}); backing off ${String(backoffMs)}ms\n`,
+            );
+            if (consecutiveRecoverableFailures === 3) {
+              notifyWakeFailure({
+                repoRoot,
+                agentId: resolvedAgentId,
+                provider,
+                session,
+                monitorOutput: output,
+                failure,
+                elapsedMs,
+              });
+            }
+            await sleepInterruptible(backoffMs, isStopping);
+          } else {
+            consecutiveRecoverableFailures = 0;
+            notifyWakeFailure({
+              repoRoot,
+              agentId: resolvedAgentId,
+              provider,
+              session,
+              monitorOutput: output,
+              failure,
+              elapsedMs,
+            });
+          }
+        } else {
+          consecutiveRecoverableFailures = 0;
+          // Synchronous CLIs finish the resumed turn before exiting 0, so record read receipts
+          // for any monitor-delivered messages that weren't already marked read by hooks.
+          if (provider !== 'deepseek' && !deliveredViaAppServer) {
+            markWakeMessagesRead(repoRoot, resolvedAgentId, claimedIds);
+          }
         }
       } else {
-        await sleep(Math.max(1000, intervalMs));
+        await sleepInterruptible(Math.max(1000, intervalMs), isStopping);
       }
     }
   } finally {
@@ -635,30 +628,21 @@ async function runWakeWatch(options: {
   }
 }
 
-interface HookPayload {
-  session_id?: string;
-  sessionId?: string;
-  cwd?: string;
-  prompt?: string;
-  user_prompt?: string;
-  message?: string;
-}
-
 function readHookStdin(): { raw: string; parsed: HookPayload } {
   const raw = readFileSync(0, 'utf8');
   if (raw.trim() === '') return { raw, parsed: {} };
   try {
-    const parsed = JSON.parse(raw) as HookPayload;
-    return { raw, parsed };
+    const parsed: unknown = JSON.parse(raw);
+    const validated = hookPayloadSchema.safeParse(parsed);
+    return { raw, parsed: validated.success ? validated.data : {} };
   } catch {
     return { raw, parsed: {} };
   }
 }
 
 function runHookPromptSubmit(provider: WakeProvider): void {
-  if (process.env['CONCORD_WAKE_TURN'] === '1') return;
-  if ((process.env['CONCORD_AGENT_ID'] ?? '').trim() !== '') return;
-  const { parsed } = readHookStdin();
+  const { raw, parsed } = readHookStdin();
+  if (isSubagentHook(parseObservedHook(raw))) return;
   const sessionId = (parsed.session_id ?? parsed.sessionId ?? '').trim();
   const cwd = (parsed.cwd ?? process.cwd()).trim() || process.cwd();
   const prompt = (parsed.prompt ?? parsed.user_prompt ?? parsed.message ?? '').trim();
@@ -667,11 +651,38 @@ function runHookPromptSubmit(provider: WakeProvider): void {
   const repoRoot = findConcordRepo(cwd);
   if (repoRoot === undefined) return;
 
+  if (process.env['CONCORD_WAKE_TURN'] === '1') {
+    // Still record prompt read receipts during wake turns so monitor-delivered messages turn read immediately.
+    const bound = sessionIdentityBinding(repoRoot, provider, sessionId);
+    const envWakeAgent = process.env['CONCORD_AGENT_ID']?.trim();
+    const wakeAgent =
+      envWakeAgent !== undefined && envWakeAgent !== ''
+        ? envWakeAgent
+        : (bound ?? deriveWakeAgentId(provider, sessionId));
+    const store = resolveStore(repoRoot, { ...process.env, CONCORD_REPO_ROOT: repoRoot });
+    if (existsSync(store.databasePath) && raw.trim() !== '') {
+      const repos = openRepositories(store.databasePath, store.project);
+      try {
+        observeHookEvent(repos, wakeAgent, raw, provider);
+      } catch {
+        // non-fatal read receipt observation
+      } finally {
+        repos.db.close();
+      }
+    }
+    return;
+  }
+
   const markerPath = markerFileFor(repoRoot, provider, sessionId);
   const optedIn = existsSync(markerPath);
 
   if (LEAVE_PATTERN.test(prompt)) {
     stopWatcher(repoRoot, provider, sessionId);
+    writeFileSync(
+      optOutFileFor(repoRoot, provider, sessionId),
+      `${new Date().toISOString()}\n`,
+      'utf8',
+    );
     process.stdout.write(
       JSON.stringify({
         hookSpecificOutput: {
@@ -684,15 +695,56 @@ function runHookPromptSubmit(provider: WakeProvider): void {
     return;
   }
 
+  const existingBinding = sessionIdentityBinding(repoRoot, provider, sessionId);
   const wantsJoin = shouldAutoJoinConcord(prompt);
-  if (!wantsJoin && !optedIn) {
+  if (!wantsJoin && !optedIn && existingBinding === undefined) {
     return;
   }
 
-  const defaultId = deriveWakeAgentId(provider, sessionId);
-  const agentId = registerSessionWithConcord(repoRoot, provider, sessionId, defaultId);
+  const previousIdentity = optedIn ? readFileSync(markerPath, 'utf8').trim() : '';
+  const explicitEnvTrimmed = process.env['CONCORD_AGENT_ID']?.trim();
+  const explicitEnvId =
+    explicitEnvTrimmed !== undefined && explicitEnvTrimmed !== '' ? explicitEnvTrimmed : undefined;
+  if (
+    provider === 'deepseek' &&
+    existingBinding === undefined &&
+    previousIdentity === '' &&
+    explicitEnvId === undefined &&
+    readLivePid(pidFileFor(repoRoot, provider, sessionId)) !== undefined
+  ) {
+    process.stderr.write(
+      'Concord: an existing DSH watcher has no session identity binding; bind its existing agent identity before joining.\n',
+    );
+    return;
+  }
+  if (wantsJoin) {
+    rmSync(optOutFileFor(repoRoot, provider, sessionId), { force: true });
+  }
+  const promptHintId = extractPromptAgentIdHint(prompt, provider);
+  const derivedDefault = deriveWakeAgentId(provider, sessionId);
+  const wantsPromptRebind =
+    promptHintId !== undefined &&
+    existingBinding === derivedDefault &&
+    promptHintId !== existingBinding;
+  const candidateId = wantsPromptRebind
+    ? promptHintId
+    : (existingBinding ??
+      explicitEnvId ??
+      promptHintId ??
+      (previousIdentity !== '' ? previousIdentity : derivedDefault));
+  let boundId: string;
+  try {
+    boundId =
+      sessionIdentityBinding(repoRoot, provider, sessionId, candidateId, {
+        rebind: wantsPromptRebind,
+      }) ?? candidateId;
+  } catch {
+    const fallbackId = existingBinding ?? derivedDefault;
+    boundId = sessionIdentityBinding(repoRoot, provider, sessionId, fallbackId) ?? fallbackId;
+  }
+  const agentId = registerSessionWithConcord(repoRoot, provider, sessionId, boundId);
   writeFileSync(markerPath, `${agentId}\n`, 'utf8');
-  spawnDetachedWatcher(repoRoot, provider, sessionId, agentId);
+  spawnDetachedWatcher(repoRoot, provider, sessionId, agentId, cwd);
 
   if (wantsJoin) {
     process.stdout.write(
@@ -711,6 +763,7 @@ function runHookPromptSubmit(provider: WakeProvider): void {
 
 function runHookDrain(provider: WakeProvider, format: 'post-tool-use' | 'stop'): void {
   const { raw, parsed } = readHookStdin();
+  if (isSubagentHook(parseObservedHook(raw))) return;
   const sessionId = (parsed.session_id ?? parsed.sessionId ?? '').trim();
   const cwd = (parsed.cwd ?? process.cwd()).trim() || process.cwd();
   if (!sessionId) return;
@@ -719,9 +772,25 @@ function runHookDrain(provider: WakeProvider, format: 'post-tool-use' | 'stop'):
   if (repoRoot === undefined) return;
 
   const markerPath = markerFileFor(repoRoot, provider, sessionId);
-  if (!existsSync(markerPath)) return;
+  const optOutPath = optOutFileFor(repoRoot, provider, sessionId);
+  const { binding, skipDrain } = reconcileHookToolIdentity({
+    repoRoot,
+    provider,
+    sessionId,
+    rawPayload: raw,
+    registerAgent: (id) => {
+      registerSessionWithConcord(repoRoot, provider, sessionId, id);
+    },
+  });
+  if (skipDrain) return;
 
-  const agentId = readFileSync(markerPath, 'utf8').trim() || deriveWakeAgentId(provider, sessionId);
+  if (!existsSync(markerPath) && binding === undefined) return;
+
+  const markerId = existsSync(markerPath) ? readFileSync(markerPath, 'utf8').trim() : '';
+  const agentId = binding ?? (markerId !== '' ? markerId : deriveWakeAgentId(provider, sessionId));
+
+  // Drain FIRST so any waiting messages reach this active turn cleanly before
+  // a freshly spawned background watcher can race to claim them.
   const { command, prefix } = concordBinArgs();
   const res = spawnSync(
     command,
@@ -743,6 +812,7 @@ function runHookDrain(provider: WakeProvider, format: 'post-tool-use' | 'stop'):
       encoding: 'utf8',
       env: {
         ...process.env,
+        PATH: wakeExecutablePath(),
         CONCORD_AGENT_ID: agentId,
         CONCORD_AGENT_KIND: provider,
         CONCORD_REPO_ROOT: repoRoot,
@@ -752,17 +822,66 @@ function runHookDrain(provider: WakeProvider, format: 'post-tool-use' | 'stop'):
   );
   if (res.stdout) process.stdout.write(res.stdout);
   if (res.stderr) process.stderr.write(res.stderr);
+
+  // Auto-heal missing or split-brain watcher for ANY opted-in OR durably bound session AFTER draining.
+  const livePid = readLivePid(pidFileFor(repoRoot, provider, sessionId));
+  const metaAgentId = readWakeMeta(repoRoot, provider, sessionId).agentId;
+  const needsWatcher = livePid === undefined || (metaAgentId !== undefined && metaAgentId !== agentId);
+  if (
+    process.env['CONCORD_WAKE_TURN'] !== '1' &&
+    process.env['CONCORD_NO_AUTO_WATCH'] !== '1' &&
+    !existsSync(optOutPath) &&
+    (existsSync(markerPath) || binding !== undefined) &&
+    needsWatcher
+  ) {
+    spawnDetachedWatcher(repoRoot, provider, sessionId, agentId, cwd);
+  }
+}
+
+/** Ensure a bound/opted-in session has a live wake watcher and durable identity binding. */
+export function ensureSessionWatcher(options: {
+  repoRoot: string;
+  provider: WakeProvider;
+  sessionId: string;
+  agentId?: string | undefined;
+  cwd?: string | undefined;
+  onlyIfBound?: boolean | undefined;
+}): { ensured: boolean; agentId?: string; pid?: number } {
+  const { repoRoot, provider, sessionId } = options;
+  const markerPath = markerFileFor(repoRoot, provider, sessionId);
+  const existingBinding = sessionIdentityBinding(repoRoot, provider, sessionId);
+  const markerId = existsSync(markerPath) ? readFileSync(markerPath, 'utf8').trim() : '';
+
+  if (options.onlyIfBound === true && existingBinding === undefined && markerId === '') {
+    return { ensured: false };
+  }
+
+  const resolvedAgentId =
+    options.agentId ??
+    existingBinding ??
+    (markerId !== '' ? markerId : deriveWakeAgentId(provider, sessionId));
+  sessionIdentityBinding(repoRoot, provider, sessionId, resolvedAgentId, {
+    rebind:
+      options.agentId !== undefined &&
+      existingBinding !== undefined &&
+      existingBinding !== options.agentId,
+  });
+  rmSync(optOutFileFor(repoRoot, provider, sessionId), { force: true });
+  const registeredId = registerSessionWithConcord(repoRoot, provider, sessionId, resolvedAgentId);
+  writeFileSync(markerPath, `${registeredId}\n`, 'utf8');
+  const pid = spawnDetachedWatcher(repoRoot, provider, sessionId, registeredId, options.cwd);
+  return { ensured: pid !== undefined, agentId: registeredId, ...(pid === undefined ? {} : { pid }) };
 }
 
 export function registerWakeCommand(program: Command): void {
   const wake = program
     .command('wake')
-    .description('背景空闲唤醒与主动加入钩子（支持 codex / codebuddy / qoder / deepseek）');
+    .description('背景空闲唤醒与主动加入钩子（支持 codex / codebuddy / qoder / deepseek / zcode）');
 
   wake
     .command('watch')
     .description('监听 Concord 收件箱并在空闲时自动恢复/唤醒对应 CLI 会话')
-    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek）')
+    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek | zcode）')
     .requiredOption('--session <id>', '目标会话 id')
     .option('--agent-id <id>', '显式指定 Concord agent_id（默认按 session 推导）')
     .option('--interval <ms>', '轮询间隔毫秒数', '2000')
@@ -772,7 +891,7 @@ export function registerWakeCommand(program: Command): void {
       `单轮唤醒执行超时毫秒数（0 表示不限制，默认 ${String(DEFAULT_WAKE_TIMEOUT_MS)}，亦可用 CONCORD_WAKE_TIMEOUT_MS）`,
     )
     .action(async (options) => {
-      const provider = parseProvider(options.provider);
+      const provider = parseWakeProvider(options.provider);
       const repoRoot = findConcordRepo(process.cwd()) ?? resolve(process.cwd());
       const intervalMs = Math.max(500, Number.parseInt(options.interval, 10) || 2000);
       const maxIdleSeconds = Math.max(0, Number.parseInt(options.maxIdle, 10) || 0);
@@ -791,10 +910,10 @@ export function registerWakeCommand(program: Command): void {
   wake
     .command('stop')
     .description('停止指定会话的后台唤醒监听并清除加入标记')
-    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek）')
+    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek | zcode）')
     .requiredOption('--session <id>', '目标会话 id')
     .action((options) => {
-      const provider = parseProvider(options.provider);
+      const provider = parseWakeProvider(options.provider);
       const repoRoot = findConcordRepo(process.cwd()) ?? resolve(process.cwd());
       const stopped = stopWatcher(repoRoot, provider, options.session);
       process.stdout.write(
@@ -803,20 +922,46 @@ export function registerWakeCommand(program: Command): void {
     });
 
   wake
-    .command('hook-prompt-submit')
-    .description('UserPromptSubmit 钩子：提及 concord 时主动加入并启动唤醒监听，说“退出 concord”时停止')
-    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder）')
+    .command('ensure')
+    .description('幂等确保指定会话已绑定身份且后台唤醒监听正在运行')
+    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek | zcode）')
+    .requiredOption('--session <id>', '目标会话 id')
+    .option('--agent-id <id>', '显式指定或重绑 Concord agent_id')
+    .option('--cwd <dir>', '记录会话真实工作目录（如 git worktree 路径）')
+    .option('--only-if-bound', '仅当该会话已绑定身份或已加入时才自愈拉起监听')
     .action((options) => {
-      runHookPromptSubmit(parseProvider(options.provider));
+      const provider = parseWakeProvider(options.provider);
+      const repoRoot = findConcordRepo(process.cwd()) ?? resolve(process.cwd());
+      const res = ensureSessionWatcher({
+        repoRoot,
+        provider,
+        sessionId: options.session,
+        agentId: options.agentId,
+        cwd: options.cwd ?? process.cwd(),
+        onlyIfBound: options.onlyIfBound === true,
+      });
+      process.stdout.write(
+        `${JSON.stringify({ ...res, provider, session: options.session, repo: repoRoot })}\n`,
+      );
+    });
+
+  wake
+    .command('hook-prompt-submit')
+    .description(
+      'UserPromptSubmit 钩子：提及 concord 时主动加入并启动唤醒监听，说“退出 concord”时停止',
+    )
+    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek | zcode）')
+    .action((options) => {
+      runHookPromptSubmit(parseWakeProvider(options.provider));
     });
 
   wake
     .command('hook-drain')
     .description('PostToolUse/Stop 钩子：仅对已主动加入 Concord 的会话拉取消息')
-    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder）')
+    .requiredOption('--provider <name>', '智能体平台（codex | codebuddy | qoder | deepseek | zcode）')
     .requiredOption('--format <format>', '输出格式（post-tool-use | stop）')
     .action((options) => {
       const fmt = options.format === 'stop' ? 'stop' : 'post-tool-use';
-      runHookDrain(parseProvider(options.provider), fmt);
+      runHookDrain(parseWakeProvider(options.provider), fmt);
     });
 }

@@ -1,5 +1,8 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, delimiter } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
@@ -12,13 +15,28 @@ import {
   extractMonitorMessageIds,
   findConcordRepo,
   resolveWakeTimeoutMs,
+  wakeExecutablePath,
   shouldAutoJoinConcord,
 } from '../../src/cli/commands/wake.js';
 import { HARNESS_CONFIGS } from '../../src/domain/harness-config.js';
 import { CONCORD_SERVER_INSTRUCTIONS } from '../../src/install/instructions.js';
 
 describe('concord wake & multi-harness adapters', () => {
-  it('builds provider-specific resume commands for codex, codebuddy, qoder, and deepseek', () => {
+  it('finds user-installed CLI executables even with a restricted service PATH', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'concord-wake-path-'));
+    try {
+      const bin = join(dir, '.local', 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'dsh-assign'), '#!/bin/sh\nprintf ok', { mode: 0o755 });
+      const result = spawnSync('dsh-assign', [], { env: { PATH: wakeExecutablePath('/usr/bin', dir) }, encoding: 'utf8' });
+      expect(result.stdout).toBe('ok');
+      expect(result.status).toBe(0);
+      expect(wakeExecutablePath('/usr/bin', dir).split(delimiter)[0]).toBe('/usr/bin');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('builds provider-specific resume commands for codex, codebuddy, qoder, zcode, and deepseek', () => {
     const codex = buildResumeCommand('codex', 'sid-123', '/repo', '你好');
     expect(codex).toEqual({
       command: 'codex',
@@ -35,6 +53,12 @@ describe('concord wake & multi-harness adapters', () => {
     expect(qoder).toEqual({
       command: 'qodercli',
       args: ['--resume', 'sid-q', '-p', '你好', '--output-format', 'text'],
+    });
+
+    const zcode = buildResumeCommand('zcode', 'sess-abc123', '/repo', '你好');
+    expect(zcode).toEqual({
+      command: 'zcode',
+      args: ['--resume', 'sess-abc123', '-p', '你好'],
     });
 
     const dsh = buildResumeCommand('deepseek', 'sid-dsh', '/repo', '你好');
@@ -67,6 +91,8 @@ describe('concord wake & multi-harness adapters', () => {
     expect(HARNESS_CONFIGS.codebuddy.monitor.verified).toBe(true);
     expect(HARNESS_CONFIGS.qoder.monitor.verified).toBe(true);
     expect(HARNESS_CONFIGS.deepseek.monitor.verified).toBe(true);
+    expect(HARNESS_CONFIGS.zcode.monitor.verified).toBe(true);
+    expect(HARNESS_CONFIGS.zcode.monitor.command).toContain('--provider zcode');
   });
 
   it('only auto-joins on explicit opt-in and rejects delegated one-shot tasks', () => {

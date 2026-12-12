@@ -12,7 +12,16 @@ import { configureCliWorkspace, parseCliWorkspaceOptions } from './workspace-opt
 const program = new Command();
 let workspaceRoot = resolveRepoRoot(process.cwd(), process.env);
 let activeCommand: { name: string; startedAt: number } | undefined;
-const backgroundCommands = new Set(['drain', 'watch', 'hook', 'wake']);
+// Commander reports the leaf command name, including for nested wake hooks.
+const backgroundCommands = new Set([
+  'drain',
+  'watch',
+  'hook',
+  'wake',
+  'ensure',
+  'hook-drain',
+  'hook-prompt-submit',
+]);
 /** Top-level commands a linked repository answers from Concord Cloud: not local, so not recorded. */
 const CLOUD_SERVED = new Set(['status', 'who', 'tasks', 'export']);
 const telemetry = createTelemetryClient({

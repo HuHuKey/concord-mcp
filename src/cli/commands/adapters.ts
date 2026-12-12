@@ -38,9 +38,31 @@ import { reportMissingHarnessCli } from './missing-harness-cli.js';
 import { configureOpenHandsRequest } from '../../install/openhands-config.js';
 
 async function hostCodex(agentId: string, threadId: string): Promise<void> {
-  const context = await import('../context.js').then((module) => module.openContext(process.cwd()));
+  const [context, { findCodexAppServerSocket }, { wakeExecutablePath }] = await Promise.all([
+    import('../context.js').then((module) => module.openContext(process.cwd())),
+    import('./wake-codex.js'),
+    import('./wake-helpers.js'),
+  ]);
   ensureAgentRegistered(context.repos, { agentId, kind: 'codex' }, context.repoRoot);
-  const client = new CodexDaemonClient();
+  const remoteUrl = process.env['CONCORD_CODEX_APP_SERVER_URL']?.trim();
+  const discovered =
+    remoteUrl !== undefined && remoteUrl !== '' ? undefined : findCodexAppServerSocket(threadId);
+  const client = new CodexDaemonClient(
+    'codex',
+    ['app-server', 'proxy'],
+    remoteUrl,
+    undefined,
+    discovered === undefined
+      ? { env: { ...process.env, PATH: wakeExecutablePath() } }
+      : {
+          sockPath: discovered.sockPath,
+          env: {
+            ...process.env,
+            PATH: wakeExecutablePath(),
+            CODEX_HOME: discovered.codexHome,
+          },
+        },
+  );
   // Read receipts: the model answered, or the turn completed, with a pushed message as input.
   const session = sessionKey(threadId);
   const reads = new CodexReadTracker(threadId, (messageIds, evidence) => {
