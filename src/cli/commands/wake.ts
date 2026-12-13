@@ -1,7 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
 import type { Command } from '@commander-js/extra-typings';
@@ -11,10 +10,9 @@ import { openRepositories } from '../../db/index.js';
 import { resolveStore } from '../../workspaces/store.js';
 import { isSubagentHook, observeHookEvent, parseObservedHook } from './inbox-observe.js';
 import {
-  attemptCodexAppServerWake,
+  deliverCodexWake,
   extractPromptAgentIdHint,
   reconcileHookToolIdentity,
-  shouldPreferCodexAppServerWake,
 } from './wake-codex.js';
 import {
   buildResumeCommand,
@@ -39,7 +37,8 @@ import {
   readLivePid,
   readWakeMeta,
   requeueFailedWakeMessages,
-  resolveDeepseekWakeMode,
+  resolveWakeDeliveryMode,
+  resolveWakeDeliveryPreference,
   resolveWakeTimeoutMs,
   resumeHintFor,
   runResumeAsync,
@@ -51,21 +50,29 @@ import {
   terminateWatcherPid,
   wakeExecutablePath,
   writeWakeMeta,
+  type WakeDeliveryMode,
+  type WakeDeliveryPreference,
   type WakeFailureInfo,
   type WakeProvider,
 } from './wake-helpers.js';
 
 export {
   attemptCodexAppServerWake,
+  buildCodexQueueCommand,
+  CODEX_QUEUE_MAX_MESSAGE_BYTES,
   codexAppServerSocketForHome,
+  deliverCodexWake,
   deliverViaCodexAppServer,
   extractConcordIdentityFromTranscript,
   extractConcordToolIdentity,
   extractPromptAgentIdHint,
   findCodexAppServerSocket,
   hasCodexActiveWriterLock,
+  isCodexQueuePromptTooLarge,
   reconcileHookToolIdentity,
   shouldPreferCodexAppServerWake,
+  type CodexWakeDeliveryOptions,
+  type CodexWakeDeliveryResult,
 } from './wake-codex.js';
 export {
   buildResumeCommand,
@@ -83,15 +90,21 @@ export {
   markWakeMessagesRead,
   requeueFailedWakeMessages,
   resolveDeepseekWakeMode,
+  resolveWakeDeliveryMode,
+  resolveWakeDeliveryPreference,
   resolveWakeTimeoutMs,
   sessionIdentityBinding,
   shouldAutoJoinConcord,
   stopWatcher,
   stopWatchersForAgent,
+  WAKE_DELIVERY_MODES,
+  WAKE_DELIVERY_PREFERENCES,
   WAKE_PROVIDERS,
   wakeExecutablePath,
   type ResumeCommandOptions,
   type ResumeCommandSpec,
+  type WakeDeliveryMode,
+  type WakeDeliveryPreference,
   type WakeFailureInfo,
   type WakeProvider,
   type WakeSessionMeta,
@@ -305,8 +318,17 @@ async function runWakeWatch(options: {
   intervalMs: number;
   maxIdleSeconds: number;
   wakeTimeoutMs: number;
+  deliveryPreference: WakeDeliveryPreference;
 }): Promise<void> {
-  const { provider, session, repoRoot, intervalMs, maxIdleSeconds, wakeTimeoutMs } = options;
+  const {
+    provider,
+    session,
+    repoRoot,
+    intervalMs,
+    maxIdleSeconds,
+    wakeTimeoutMs,
+    deliveryPreference,
+  } = options;
   const storePath = resolveStore(repoRoot, { ...process.env, CONCORD_REPO_ROOT: repoRoot })
     .databasePath;
   if (!existsSync(storePath)) {
@@ -390,7 +412,7 @@ async function runWakeWatch(options: {
   });
 
   process.stderr.write(
-    `[concord-wake] Watching ${resolvedAgentId} (session=${session}, repo=${repoRoot}, pid=${String(process.pid)}, wakeTimeoutMs=${String(wakeTimeoutMs)})\n`,
+    `[concord-wake] Watching ${resolvedAgentId} (session=${session}, repo=${repoRoot}, pid=${String(process.pid)}, wakeTimeoutMs=${String(wakeTimeoutMs)}, deliveryMode=${deliveryPreference})\n`,
   );
 
   const { command, prefix } = concordBinArgs();
@@ -458,24 +480,82 @@ async function runWakeWatch(options: {
             : repoRoot;
         const remoteUrl =
           provider === 'codex' ? process.env['CONCORD_CODEX_APP_SERVER_URL']?.trim() : undefined;
-        const dshMode =
-          provider === 'deepseek' ? resolveDeepseekWakeMode(repoRoot, claimedIds) : undefined;
-        const spec = buildResumeCommand(provider, session, sessionCwd, prompt, {
-          ...(provider === 'codex'
-            ? {
-                allSessions: true,
-                useStdin: true,
-                ...(remoteUrl !== undefined && remoteUrl !== '' ? { remoteUrl } : {}),
-              }
-            : {}),
-          ...(dshMode !== undefined ? { mode: dshMode } : {}),
-        });
-        process.stderr.write(
-          `[concord-wake] Waking ${resolvedAgentId} via ${spec.command}${dshMode ? ` (mode=${dshMode})` : ''} in ${sessionCwd} (${String(output.length)} chars)\n`,
-        );
+        const effectiveMode: WakeDeliveryMode | undefined =
+          provider === 'codex'
+            ? deliveryPreference === 'auto'
+              ? resolveWakeDeliveryMode(repoRoot, claimedIds, 'steer')
+              : deliveryPreference
+            : provider === 'deepseek'
+              ? deliveryPreference === 'auto'
+                ? resolveWakeDeliveryMode(repoRoot, claimedIds, 'queue')
+                : deliveryPreference
+              : undefined;
 
-        const runResume = (codexHomeOverride?: string) =>
-          runResumeAsync(
+        const wakeStartedAt = Date.now();
+        let shouldMarkRead = false;
+        let failure: WakeFailureInfo | undefined;
+
+        if (provider === 'codex') {
+          const codexMode: WakeDeliveryMode = effectiveMode ?? 'steer';
+          process.stderr.write(
+            `[concord-wake] Waking ${resolvedAgentId} via codex (mode=${codexMode}) in ${sessionCwd} (${String(output.length)} chars)\n`,
+          );
+          const codexResult = await deliverCodexWake({
+            sessionId: session,
+            sessionCwd,
+            recipientAgentId: resolvedAgentId,
+            prompt,
+            messageId: claimedIds[0] ?? randomUUID(),
+            effectiveMode: codexMode,
+            explicitQueueRequested: codexMode === 'queue',
+            remoteUrl,
+            activeCodexHome,
+            wakeTimeoutMs,
+            isStopping,
+            buildEnv: (codexHome) =>
+              buildWakeChildEnv({ provider, agentId: resolvedAgentId, repoRoot, codexHome }),
+            runCommand: (cmdSpec, codexHomeOverride, timeoutMs) =>
+              runResumeAsync(
+                cmdSpec.command,
+                cmdSpec.args,
+                {
+                  cwd: sessionCwd,
+                  stdin: cmdSpec.stdin,
+                  timeoutMs,
+                  maxBufferBytes: WAKE_MAX_BUFFER_BYTES,
+                  env: buildWakeChildEnv({
+                    provider,
+                    agentId: resolvedAgentId,
+                    repoRoot,
+                    codexHome: codexHomeOverride,
+                  }),
+                },
+                (child) => {
+                  watchState.activeResumeChild = child;
+                },
+              ),
+          });
+          if (isStopping()) break;
+          if (
+            codexResult.activeCodexHome !== undefined &&
+            codexResult.activeCodexHome !== activeCodexHome
+          ) {
+            activeCodexHome = codexResult.activeCodexHome;
+            writeWakeMeta(repoRoot, provider, session, { codexHome: codexResult.activeCodexHome });
+          }
+          if (codexResult.delivered && codexResult.transport !== 'exec_resume') {
+            heartbeatWakeReceiver(repoRoot, resolvedAgentId, Math.max(30_000, intervalMs * 4));
+          }
+          shouldMarkRead = codexResult.shouldMarkRead;
+          failure = codexResult.failure;
+        } else {
+          const spec = buildResumeCommand(provider, session, sessionCwd, prompt, {
+            ...(effectiveMode !== undefined ? { mode: effectiveMode } : {}),
+          });
+          process.stderr.write(
+            `[concord-wake] Waking ${resolvedAgentId} via ${spec.command}${effectiveMode ? ` (mode=${effectiveMode})` : ''} in ${sessionCwd} (${String(output.length)} chars)\n`,
+          );
+          const wakeRes = await runResumeAsync(
             spec.command,
             spec.args,
             {
@@ -483,87 +563,15 @@ async function runWakeWatch(options: {
               stdin: spec.stdin,
               timeoutMs: wakeTimeoutMs,
               maxBufferBytes: WAKE_MAX_BUFFER_BYTES,
-              env: buildWakeChildEnv({
-                provider,
-                agentId: resolvedAgentId,
-                repoRoot,
-                codexHome: codexHomeOverride,
-              }),
+              env: buildWakeChildEnv({ provider, agentId: resolvedAgentId, repoRoot }),
             },
             (child) => {
               watchState.activeResumeChild = child;
             },
           );
-
-        const tryAppServer = async (reasonTag: string): Promise<boolean> => {
-          const appRes = await attemptCodexAppServerWake({
-            sessionId: session,
-            recipientAgentId: resolvedAgentId,
-            prompt,
-            messageId: claimedIds[0] ?? randomUUID(),
-            remoteUrl,
-            activeCodexHome,
-            buildEnv: (codexHome) =>
-              buildWakeChildEnv({ provider, agentId: resolvedAgentId, repoRoot, codexHome }),
-          });
-          if (isStopping()) return false;
-          if (appRes.delivered) {
-            if (appRes.codexHome !== undefined && appRes.codexHome !== activeCodexHome) {
-              activeCodexHome = appRes.codexHome;
-              writeWakeMeta(repoRoot, provider, session, { codexHome: appRes.codexHome });
-            }
-            heartbeatWakeReceiver(repoRoot, resolvedAgentId, Math.max(30_000, intervalMs * 4));
-            process.stderr.write(
-              `[concord-wake] Delivered to live Codex app-server (${appRes.mode}, receipt=${appRes.receipt ?? 'none'}, via=${reasonTag})\n`,
-            );
-            return true;
-          }
-          if (appRes.reason !== 'no_control_socket') {
-            process.stderr.write(
-              `[concord-wake] Live Codex app-server attempt (${reasonTag}) failed: ${appRes.reason}\n`,
-            );
-          }
-          return false;
-        };
-
-        const wakeStartedAt = Date.now();
-        let deliveredViaAppServer = false;
-        let triedAppServer = false;
-        let failure: WakeFailureInfo | undefined;
-
-        if (
-          provider === 'codex' &&
-          shouldPreferCodexAppServerWake(session, activeCodexHome, remoteUrl)
-        ) {
-          triedAppServer = true;
-          deliveredViaAppServer = await tryAppServer('active_lock_socket');
-          if (isStopping()) break;
-        }
-
-        if (!deliveredViaAppServer) {
-          let wakeRes = await runResume(activeCodexHome);
           if (isStopping()) break;
           failure = classifyWakeFailure(wakeRes, wakeTimeoutMs);
-
-          if (provider === 'codex' && failure?.sessionNotFound === true) {
-            const discovered = findCodexHomeForSession(session, homedir(), undefined);
-            if (discovered !== undefined && discovered !== activeCodexHome) {
-              process.stderr.write(
-                `[concord-wake] Session ${session} not found in CODEX_HOME=${activeCodexHome ?? '(default)'}; retrying with CODEX_HOME=${discovered}\n`,
-              );
-              activeCodexHome = discovered;
-              writeWakeMeta(repoRoot, provider, session, { codexHome: discovered });
-              wakeRes = await runResume(activeCodexHome);
-              if (isStopping()) break;
-              failure = classifyWakeFailure(wakeRes, wakeTimeoutMs);
-            }
-          }
-
-          if (provider === 'codex' && failure?.conflict === true && !triedAppServer) {
-            deliveredViaAppServer = await tryAppServer('conflict_fallback');
-            if (isStopping()) break;
-            if (deliveredViaAppServer) failure = undefined;
-          }
+          shouldMarkRead = failure === undefined && provider !== 'deepseek';
         }
 
         const elapsedMs = Date.now() - wakeStartedAt;
@@ -615,7 +623,7 @@ async function runWakeWatch(options: {
           consecutiveRecoverableFailures = 0;
           // Synchronous CLIs finish the resumed turn before exiting 0, so record read receipts
           // for any monitor-delivered messages that weren't already marked read by hooks.
-          if (provider !== 'deepseek' && !deliveredViaAppServer) {
+          if (shouldMarkRead) {
             markWakeMessagesRead(repoRoot, resolvedAgentId, claimedIds);
           }
         }
@@ -890,12 +898,20 @@ export function registerWakeCommand(program: Command): void {
       '--wake-timeout <ms>',
       `单轮唤醒执行超时毫秒数（0 表示不限制，默认 ${String(DEFAULT_WAKE_TIMEOUT_MS)}，亦可用 CONCORD_WAKE_TIMEOUT_MS）`,
     )
+    .option(
+      '--delivery-mode <mode>',
+      '活动会话投递模式（auto | steer | queue，默认 auto；Codex 亦可用 CONCORD_CODEX_DELIVERY_MODE）',
+    )
     .action(async (options) => {
       const provider = parseWakeProvider(options.provider);
       const repoRoot = findConcordRepo(process.cwd()) ?? resolve(process.cwd());
       const intervalMs = Math.max(500, Number.parseInt(options.interval, 10) || 2000);
       const maxIdleSeconds = Math.max(0, Number.parseInt(options.maxIdle, 10) || 0);
       const wakeTimeoutMs = resolveWakeTimeoutMs(options.wakeTimeout);
+      const deliveryPreference = resolveWakeDeliveryPreference(
+        options.deliveryMode,
+        provider === 'codex' ? process.env['CONCORD_CODEX_DELIVERY_MODE'] : undefined,
+      );
       await runWakeWatch({
         provider,
         session: options.session,
@@ -904,6 +920,7 @@ export function registerWakeCommand(program: Command): void {
         intervalMs,
         maxIdleSeconds,
         wakeTimeoutMs,
+        deliveryPreference,
       });
     });
 

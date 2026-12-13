@@ -7,17 +7,29 @@ import { z } from 'zod';
 
 import { openRepositories } from '../../src/db/index.js';
 import { bindSessionIdentity } from '../../src/db/session-identity.js';
+import { updateWorkInputShape } from '../../src/domain/schemas.js';
 import { startCloudGateway } from '../../src/oauth/http-server.js';
+import type { AgentMessageDispatcher } from '../../src/tools/agent-messages.js';
 import { buildTaskProgressSnapshot } from '../../src/tools/task-progress.js';
+import { handleUpdateWork } from '../../src/tools/workflow.js';
 
 const steerResultSchema = z.object({
   ok: z.literal(true),
+  message_id: z.string(),
   recipient_agent_id: z.string(),
+  mode: z.enum(['steer', 'queue']),
   delivery: z.string(),
   bound_session: z.boolean(),
   receiver_active: z.boolean(),
   watcher_healed: z.boolean(),
   outlook: z.string(),
+});
+
+const deliveryModeEventDetailSchema = z.object({
+  message_id: z.string(),
+  mode: z.enum(['steer', 'queue']),
+  sender_agent_id: z.string(),
+  recipient_agent_id: z.string(),
 });
 
 const jsonRpcSuccessSchema = z.object({
@@ -389,5 +401,245 @@ describe('OAuth Cloud Gateway reliability & scoping fixes', () => {
       agentId: 'codex:kind-mismatch',
       cwd: repo,
     });
+  });
+
+  it('supports selectable delivery_mode (steer vs queue) on update_work and rejects it on record', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'concord-update-delivery-mode-'));
+    const repos = openRepositories(join(dir, 'concord.db'));
+    cleanups.push(() => {
+      repos.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const updateSchema = z.object(updateWorkInputShape);
+    expect(updateSchema.safeParse({ content: 'x', delivery_mode: 'steer' }).success).toBe(true);
+    expect(updateSchema.safeParse({ content: 'x', delivery_mode: 'queue' }).success).toBe(true);
+    expect(updateSchema.safeParse({ content: 'x', delivery_mode: 'acp' }).success).toBe(false);
+
+    repos.agents.upsert({ agentId: 'codex:sender', kind: 'codex', status: 'active' });
+    repos.agents.upsert({ agentId: 'codex:target', kind: 'codex', status: 'active' });
+    repos.agentEndpoints.upsert({
+      endpointId: 'ep-codex-target',
+      agentId: 'codex:target',
+      provider: 'codex',
+      transport: 'local-ipc',
+      capabilities: ['local-ipc', 'steer', 'inject', 'pull', 'busy', 'idle'],
+      address: 'unix:///tmp/codex-target.sock',
+      credentialHash: 'hash-target',
+      status: 'connected',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const deliverSpy = vi.fn<AgentMessageDispatcher['deliver']>(() =>
+      Promise.resolve({ provider: 'codex', delivery: 'steer', receipt: 'turn-live-42' }),
+    );
+    const dispatcher: AgentMessageDispatcher = { deliver: deliverSpy };
+
+    // 1. delivery_mode='queue' skips immediate local-ipc steer and records update_work event with mode='queue'
+    const queuedResult = await handleUpdateWork(
+      repos,
+      {
+        operation: 'prompt',
+        agent_id: 'codex:sender',
+        to_agent_id: 'codex:target',
+        content: '等当前轮次结束后再复核',
+        delivery_mode: 'queue',
+        idempotency_key: 'k-queue-1',
+      },
+      dispatcher,
+    );
+    expect('message' in queuedResult).toBe(true);
+    if (!('message' in queuedResult)) throw new Error('Expected SendAgentMessageResult');
+    expect(queuedResult.delivery).toBe('queued_pull');
+    expect(queuedResult.immediateMode).toBeNull();
+    expect(deliverSpy).not.toHaveBeenCalled();
+
+    // 2. delivery_mode='steer' attempts immediate IPC delivery and records update_work event with mode='steer'
+    const steeredResult = await handleUpdateWork(
+      repos,
+      {
+        operation: 'prompt',
+        agent_id: 'codex:sender',
+        to_agent_id: 'codex:target',
+        content: '立即停止当前修改并切换方案',
+        delivery_mode: 'steer',
+        idempotency_key: 'k-steer-1',
+      },
+      dispatcher,
+    );
+    expect('message' in steeredResult).toBe(true);
+    if (!('message' in steeredResult)) throw new Error('Expected SendAgentMessageResult');
+    expect(steeredResult.delivery).toBe('delivered');
+    expect(steeredResult.immediateMode).toBe('steer');
+    expect(deliverSpy).toHaveBeenCalledTimes(1);
+
+    const updateWorkEvents = repos.events.list().filter((ev) => ev.tool === 'update_work');
+    expect(updateWorkEvents).toHaveLength(2);
+    const parsedDetails = updateWorkEvents.map((ev) =>
+      deliveryModeEventDetailSchema.parse(JSON.parse(ev.detail ?? '{}')),
+    );
+    expect(parsedDetails).toEqual([
+      {
+        message_id: queuedResult.message.messageId,
+        mode: 'queue',
+        sender_agent_id: 'codex:sender',
+        recipient_agent_id: 'codex:target',
+      },
+      {
+        message_id: steeredResult.message.messageId,
+        mode: 'steer',
+        sender_agent_id: 'codex:sender',
+        recipient_agent_id: 'codex:target',
+      },
+    ]);
+
+    // 3. operation='record' (explicit or default) cleanly rejects delivery_mode
+    expect(() =>
+      handleUpdateWork(
+        repos,
+        {
+          operation: 'record',
+          agent_id: 'codex:sender',
+          task_id: 'TASK-1',
+          kind: 'progress',
+          content: '普通进展记录',
+          delivery_mode: 'queue',
+        },
+        dispatcher,
+      ),
+    ).toThrow(/delivery_mode applies only to prompt and reply/u);
+
+    expect(() =>
+      handleUpdateWork(
+        repos,
+        {
+          agent_id: 'codex:sender',
+          task_id: 'TASK-1',
+          kind: 'progress',
+          content: '默认 record 进展记录',
+          delivery_mode: 'steer',
+        },
+        dispatcher,
+      ),
+    ).toThrow(/delivery_mode applies only to prompt and reply/u);
+  });
+
+  it('reports accurate Codex steer vs queue active-session outlook on steer_agent (REST & MCP) and rejects invalid REST mode', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'concord-codex-steer-outlook-'));
+    const concordPath = join(repo, '.concord');
+    mkdirSync(concordPath, { recursive: true });
+    const repos = openRepositories(join(concordPath, 'concord.db'));
+
+    repos.agents.upsert({
+      agentId: 'codex:live-reviewer',
+      kind: 'codex',
+      alias: 'Codex评审工位',
+      cwd: repo,
+      status: 'active',
+    });
+    bindSessionIdentity(
+      repos.db,
+      repos.project,
+      'codex',
+      'codex-session-live-1',
+      'codex:live-reviewer',
+    );
+    repos.agentEndpoints.upsert({
+      endpointId: 'ep-codex-live',
+      agentId: 'codex:live-reviewer',
+      provider: 'codex',
+      transport: 'pull',
+      capabilities: ['pull', 'inject', 'steer', 'busy', 'idle'],
+      address: 'pull:codex:live-reviewer',
+      credentialHash: 'hash-live',
+      status: 'connected',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    repos.agentEndpoints.heartbeatReceiver(
+      'ep-codex-live',
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+
+    const gateway = await startCloudGateway({
+      repoRoot: repo,
+      concordPath,
+      repos,
+      host: '127.0.0.1',
+      port: 0,
+      adminToken: 'codex-outlook-secret',
+    });
+    cleanups.push(async () => {
+      await gateway.close();
+      repos.db.close();
+      rmSync(repo, { recursive: true, force: true });
+    });
+
+    const { tokens } = gateway.store.mintDirectToken({
+      clientName: 'cloud-codex-driver',
+      scopes: ['progress:read', 'agent:steer'],
+      allowedAgents: ['codex:live-reviewer'],
+      ttlSeconds: 600,
+    });
+
+    // 1. Codex mode='steer' -> app-server turn/steer outlook
+    const steerRes = await fetch(
+      `${gateway.issuer}/api/v1/agents/${encodeURIComponent('codex:live-reviewer')}/steer`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${tokens.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ content: '立即纠偏当前改动', mode: 'steer' }),
+      },
+    );
+    expect(steerRes.status).toBe(200);
+    const steerParsed = steerResultSchema.parse(await steerRes.json());
+    expect(steerParsed.mode).toBe('steer');
+    expect(steerParsed.receiver_active).toBe(true);
+    expect(steerParsed.outlook).toContain('Codex app-server `turn/steer`');
+
+    // 2. Codex mode='queue' via MCP steer_agent -> codex queue --thread --resume outlook
+    const queueMcpRes = await fetch(`${gateway.issuer}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tokens.accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'steer_agent',
+          arguments: {
+            to_agent_id: 'codex:live-reviewer',
+            content: '当前测试完成后再处理此项',
+            mode: 'queue',
+          },
+        },
+      }),
+    });
+    expect(queueMcpRes.status).toBe(200);
+    const queueMcpBody = jsonRpcSuccessSchema.parse(await queueMcpRes.json());
+    const queueParsed = steerResultSchema.parse(queueMcpBody.result['structuredContent']);
+    expect(queueParsed.mode).toBe('queue');
+    expect(queueParsed.delivery).toBe('queued_pull');
+    expect(queueParsed.outlook).toContain('`codex queue --thread --resume`');
+
+    // 3. Invalid mode on REST must return 400
+    const badModeRes = await fetch(
+      `${gateway.issuer}/api/v1/agents/${encodeURIComponent('codex:live-reviewer')}/steer`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${tokens.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ content: '非法模式', mode: 'acp' }),
+      },
+    );
+    expect(badModeRes.status).toBe(400);
   });
 });

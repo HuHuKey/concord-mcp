@@ -25,6 +25,7 @@ const taskStatusSchema = z.enum(taskStatusValues);
 export const toolNameValues = [
   'claim_work',
   'update_task',
+  'update_work',
   'handoff',
   'review_ready',
   'assign_task',

@@ -229,14 +229,27 @@ export async function handleSteerAgent(
   }
 
   const effectiveProvider = boundProvider ?? target.kind;
+  const activeMechanism =
+    effectiveProvider === 'codex'
+      ? mode === 'steer'
+        ? 'Codex app-server `turn/steer` (or `turn/start` if idle)'
+        : '`codex queue --thread --resume`'
+      : effectiveProvider === 'deepseek'
+        ? mode === 'steer'
+          ? '`dsh-assign --mode steer`'
+          : '`dsh-assign --mode queue`'
+        : undefined;
   const outlook =
     watcherHealed && boundSessionId !== undefined
-      ? `Target wake watcher was inactive; auto-healed bound ${effectiveProvider} wake watcher (session=${boundSessionId}) so the queued ${mode} directive will be delivered shortly.`
-    : sendResult.delivery === 'queued_pull' &&
-        mode === 'steer' &&
-        effectiveProvider === 'deepseek' &&
-        isReceiverActive
-      ? 'Steer directive queued for active DSH wake watcher; it will be injected into the active session via `dsh-assign --mode steer` on the next poll.'
+      ? `Target wake watcher was inactive; auto-healed bound ${effectiveProvider} wake watcher (session=${boundSessionId}) so the queued ${mode} directive will be delivered shortly${activeMechanism === undefined ? '' : ` via ${activeMechanism}`}.`
+    : sendResult.delivery === 'queued_pull' && isReceiverActive && effectiveProvider === 'codex'
+      ? mode === 'steer'
+        ? 'Steer directive queued for active Codex wake watcher; it will be injected into the active session via Codex app-server `turn/steer` (or `turn/start` if idle) on the next poll.'
+        : 'Queue directive queued for active Codex wake watcher; it will be enqueued without interrupting the current turn via `codex queue --thread --resume` on the next poll.'
+    : sendResult.delivery === 'queued_pull' && isReceiverActive && effectiveProvider === 'deepseek'
+      ? mode === 'steer'
+        ? 'Steer directive queued for active DSH wake watcher; it will be injected into the active session via `dsh-assign --mode steer` on the next poll.'
+        : 'Queue directive queued for active DSH wake watcher; it will be enqueued without interrupting the current turn via `dsh-assign --mode queue` on the next poll.'
       : sendResult.outlook;
 
   return {

@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import {
+  buildCodexQueueCommand,
   codexAppServerSocketForHome,
+  deliverCodexWake,
   deliverViaCodexAppServer,
   deriveWakeAgentId,
   extractConcordIdentityFromTranscript,
@@ -17,6 +19,9 @@ import {
   extractPromptAgentIdHint,
   findCodexAppServerSocket,
   hasCodexActiveWriterLock,
+  resolveDeepseekWakeMode,
+  resolveWakeDeliveryMode,
+  resolveWakeDeliveryPreference,
   shouldAutoJoinConcord,
   shouldPreferCodexAppServerWake,
 } from '../../src/cli/commands/wake.js';
@@ -865,5 +870,115 @@ describe('Codex split-brain identity & live app-server fallback', () => {
         clientFactory: () => timeoutClient,
       }),
     ).rejects.toThrow(/turn\/start timed out after 120ms/u);
+  });
+
+  it('builds codex queue commands, parses delivery preferences, and resolves per-message modes from DB events', () => {
+    expect(buildCodexQueueCommand('sid-q-1', '/repo/work', '排队消息')).toEqual({
+      command: 'codex',
+      args: ['queue', '--thread', 'sid-q-1', '--message', '排队消息', '--resume', '-C', '/repo/work'],
+    });
+    expect(buildCodexQueueCommand('sid-q-2', '/repo/work', '远程排队', { remoteUrl: 'ws://127.0.0.1:4321' })).toEqual({
+      command: 'codex',
+      args: ['queue', '--thread', 'sid-q-2', '--message', '远程排队', '--resume', '--remote', 'ws://127.0.0.1:4321'],
+    });
+    expect(resolveWakeDeliveryPreference(undefined, undefined)).toBe('auto');
+    expect(resolveWakeDeliveryPreference(undefined, 'queue')).toBe('queue');
+    expect(resolveWakeDeliveryPreference('steer', 'queue')).toBe('steer');
+    expect(() => resolveWakeDeliveryPreference('bogus')).toThrow(/Unsupported wake delivery mode/u);
+
+    const repo = mkdtempSync(join(tmpdir(), 'codex-delivery-mode-'));
+    cleanups.push(() => { rmSync(repo, { recursive: true, force: true }); });
+    mkdirSync(join(repo, '.concord'), { recursive: true });
+    const repos = openRepositories(join(repo, '.concord', 'concord.db'));
+    repos.events.record({ taskId: null, channelId: 'general', tool: 'cloud_steer', status: 'success', detail: JSON.stringify({ message_id: 'm-cloud-steer', mode: 'steer' }) });
+    repos.events.record({ taskId: null, channelId: 'general', tool: 'dashboard_steer', status: 'success', detail: JSON.stringify({ message_id: 'm-dash-queue', mode: 'queue' }) });
+    const ins = repos.db.prepare(`INSERT INTO events (project, task_id, channel_id, tool, status, detail, created_at) VALUES (?, NULL, 'general', ?, 'success', ?, ?)`);
+    const now = new Date().toISOString();
+    ins.run(repos.project, 'update_work', JSON.stringify({ message_id: 'm-work-queue', mode: 'queue' }), now);
+    ins.run(repos.project, 'update_work', JSON.stringify({ message_id: 'm-work-steer', mode: 'steer' }), now);
+    repos.db.close();
+
+    expect(resolveWakeDeliveryMode(repo, ['m-work-queue'], 'steer')).toBe('queue');
+    expect(resolveWakeDeliveryMode(repo, ['m-dash-queue'], 'steer')).toBe('queue');
+    expect(resolveWakeDeliveryMode(repo, ['m-work-steer'], 'queue')).toBe('steer');
+    expect(resolveWakeDeliveryMode(repo, ['m-cloud-steer'], 'queue')).toBe('steer');
+    expect(resolveWakeDeliveryMode(repo, ['m-work-queue', 'm-work-steer'], 'queue')).toBe('steer');
+    expect(resolveWakeDeliveryMode(repo, ['m-unlisted'], 'steer')).toBe('steer');
+    expect(resolveDeepseekWakeMode(repo, ['m-work-steer'])).toBe('steer');
+    expect(resolveDeepseekWakeMode(repo, ['m-unlisted'])).toBe('queue');
+  });
+
+  it('selects codex queue vs steer delivery paths, retries CODEX_HOME on sessionNotFound, and falls back cleanly', async () => {
+    const okRes = { status: 0, signal: null, stdout: '', stderr: '' };
+    const envBuilder = (home: string | undefined) => ({ ...(home ? { CODEX_HOME: home } : {}) });
+    const logs: string[] = [];
+
+    // 1. queue mode: codex queue first -> sessionNotFound retries discovered CODEX_HOME -> shouldMarkRead=false
+    const qCalls: { args: readonly string[]; home: string | undefined }[] = [];
+    const qRes = await deliverCodexWake({
+      sessionId: 'sid-q', sessionCwd: '/repo', recipientAgentId: 'codex:w1', prompt: '请排队执行',
+      messageId: 'm1', effectiveMode: 'queue', activeCodexHome: '/home/a/.codex', wakeTimeoutMs: 60_000,
+      log: (l) => { logs.push(l); }, buildEnv: envBuilder,
+      detectLiveState: () => ({ hasActiveLock: true, hasControlSocket: true }),
+      discoverCodexHome: () => '/home/a/.codex-personal',
+      runCommand: (spec, home) => {
+        qCalls.push({ args: spec.args, home });
+        return Promise.resolve(qCalls.length === 1 ? { status: 1, signal: null, stdout: '', stderr: 'Error: session sid-q not found' } : okRes);
+      },
+    });
+    expect(qRes).toMatchObject({ delivered: true, transport: 'codex_queue', mode: 'queue', shouldMarkRead: false, activeCodexHome: '/home/a/.codex-personal' });
+    expect(qCalls.map((c) => [c.args[0], c.home])).toEqual([['queue', '/home/a/.codex'], ['queue', '/home/a/.codex-personal']]);
+    expect(logs.join('')).toContain('mode=queue');
+
+    // 2. queue mode oversized prompt fallback -> live app-server
+    const bigRes = await deliverCodexWake({
+      sessionId: 'sid-big', sessionCwd: '/repo', recipientAgentId: 'codex:w2', prompt: 'x'.repeat(200),
+      messageId: 'm2', effectiveMode: 'queue', wakeTimeoutMs: 60_000, maxQueueMessageBytes: 64,
+      log: () => undefined, buildEnv: envBuilder,
+      detectLiveState: () => ({ hasActiveLock: true, hasControlSocket: true }),
+      runCommand: () => Promise.reject(new Error('should not spawn codex queue for oversized prompt')),
+      attemptAppServer: () => Promise.resolve({ delivered: true, mode: 'steer', receipt: 'turn-9' }),
+    });
+    expect(bigRes).toMatchObject({ delivered: true, transport: 'app_server', mode: 'steer', shouldMarkRead: false });
+
+    // 3. steer mode prefers app-server, then falls back to codex queue when locked
+    const steerLogs: string[] = [];
+    const steerOk = await deliverCodexWake({
+      sessionId: 'sid-s0', sessionCwd: '/repo', recipientAgentId: 'codex:w3', prompt: '立即插话',
+      messageId: 'm3a', effectiveMode: 'steer', wakeTimeoutMs: 60_000,
+      log: (l) => { steerLogs.push(l); }, buildEnv: envBuilder,
+      detectLiveState: () => ({ hasActiveLock: true, hasControlSocket: true }),
+      attemptAppServer: () => Promise.resolve({ delivered: true, mode: 'steer', receipt: 'turn-1' }),
+      runCommand: () => Promise.reject(new Error('should not invoke CLI when app-server succeeds')),
+    });
+    expect(steerOk).toMatchObject({ delivered: true, transport: 'app_server', mode: 'steer', shouldMarkRead: false });
+    expect(steerLogs.join('')).toContain('mode=steer');
+
+    const steerFallbackCmds: string[] = [];
+    const steerRes = await deliverCodexWake({
+      sessionId: 'sid-s', sessionCwd: '/repo', recipientAgentId: 'codex:w3', prompt: '立即插话',
+      messageId: 'm3', effectiveMode: 'steer', wakeTimeoutMs: 60_000,
+      log: () => undefined, buildEnv: envBuilder,
+      detectLiveState: () => ({ hasActiveLock: true, hasControlSocket: true }),
+      attemptAppServer: () => Promise.resolve({ delivered: false, reason: 'socket timeout' }),
+      runCommand: (spec) => { steerFallbackCmds.push(spec.args[0] ?? ''); return Promise.resolve(okRes); },
+    });
+    expect(steerRes).toMatchObject({ delivered: true, transport: 'codex_queue', mode: 'queue', shouldMarkRead: false });
+    expect(steerFallbackCmds).toEqual(['queue']);
+
+    // 4. queue failure with no live channel falls back cleanly to codex exec resume (shouldMarkRead=true)
+    const execFallbackCmds: string[] = [];
+    const execRes = await deliverCodexWake({
+      sessionId: 'sid-e', sessionCwd: '/repo', recipientAgentId: 'codex:w4', prompt: '降级恢复',
+      messageId: 'm4', effectiveMode: 'queue', wakeTimeoutMs: 60_000,
+      log: () => undefined, buildEnv: envBuilder,
+      detectLiveState: () => ({ hasActiveLock: false, hasControlSocket: false }),
+      runCommand: (spec) => {
+        execFallbackCmds.push(spec.args[0] ?? '');
+        return Promise.resolve(spec.args[0] === 'queue' ? { status: 2, signal: null, stdout: '', stderr: "unrecognized subcommand 'queue'" } : okRes);
+      },
+    });
+    expect(execRes).toMatchObject({ delivered: true, transport: 'exec_resume', shouldMarkRead: true });
+    expect(execFallbackCmds).toEqual(['queue', 'exec']);
   });
 });

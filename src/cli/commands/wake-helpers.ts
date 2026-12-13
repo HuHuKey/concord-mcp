@@ -19,8 +19,29 @@ import { resolveStore } from '../../workspaces/store.js';
 export const WAKE_PROVIDERS = ['codex', 'codebuddy', 'qoder', 'deepseek', 'zcode'] as const;
 export type WakeProvider = (typeof WAKE_PROVIDERS)[number];
 
+export const WAKE_DELIVERY_MODES = ['steer', 'queue'] as const;
+export type WakeDeliveryMode = (typeof WAKE_DELIVERY_MODES)[number];
+
+export const WAKE_DELIVERY_PREFERENCES = ['auto', 'steer', 'queue'] as const;
+export type WakeDeliveryPreference = (typeof WAKE_DELIVERY_PREFERENCES)[number];
+
 export function isWakeProvider(value: string): value is WakeProvider {
   return z.enum(WAKE_PROVIDERS).safeParse(value).success;
+}
+
+export function resolveWakeDeliveryPreference(
+  cliOption?: string,
+  envValue?: string,
+): WakeDeliveryPreference {
+  const raw = cliOption !== undefined && cliOption.trim() !== '' ? cliOption : envValue;
+  if (raw === undefined || raw.trim() === '') return 'auto';
+  const parsed = z.enum(WAKE_DELIVERY_PREFERENCES).safeParse(raw.trim().toLowerCase());
+  if (!parsed.success) {
+    throw new Error(
+      `Unsupported wake delivery mode "${raw}". Use one of: ${WAKE_DELIVERY_PREFERENCES.join(', ')}`,
+    );
+  }
+  return parsed.data;
 }
 
 /** Default per-turn wake execution timeout: 60 minutes (0 disables timeout). */
@@ -70,7 +91,7 @@ export interface ResumeCommandOptions {
   /** Optional `codex app-server` remote address (`--remote`). */
   remoteUrl?: string;
   /** Prompt submission mode for `dsh-assign` (`queue` | `steer`). */
-  mode?: 'queue' | 'steer';
+  mode?: WakeDeliveryMode;
 }
 
 /** Services often omit user-installed CLI binaries (and node's bin dir) from PATH. */
@@ -267,27 +288,32 @@ export function heartbeatWakeReceiver(
 }
 
 /**
- * Determine whether any message in a claimed DSH wake batch originated from a
- * `cloud_steer` / `dashboard_steer` directive with `mode: 'steer'`, so DSH is
- * woken with `dsh-assign --mode steer` instead of waiting in `queue`.
+ * Resolve per-message delivery mode (`steer` vs `queue`) from Concord DB events
+ * (`cloud_steer`, `dashboard_steer`, `update_work`, `send_message`, `update_task`)
+ * for a claimed wake batch, falling back to `defaultMode` when no explicit mode was recorded.
+ * If a batch mixes `steer` and `queue` directives, `steer` takes precedence.
  */
-export function resolveDeepseekWakeMode(
+export function resolveWakeDeliveryMode(
   repoRoot: string,
   messageIds: readonly string[],
-): 'steer' | 'queue' {
-  if (messageIds.length === 0) return 'queue';
+  defaultMode: WakeDeliveryMode = 'queue',
+): WakeDeliveryMode {
+  if (messageIds.length === 0) return defaultMode;
   const wanted = new Set(messageIds);
   const store = resolveStore(repoRoot, { ...process.env, CONCORD_REPO_ROOT: repoRoot });
-  if (!existsSync(store.databasePath)) return 'queue';
+  if (!existsSync(store.databasePath)) return defaultMode;
   const repos = openRepositories(store.databasePath, store.project);
   try {
     const raw: unknown = repos.db
       .prepare(
         `SELECT detail FROM events
-         WHERE project = ? AND tool IN ('cloud_steer', 'dashboard_steer') AND detail IS NOT NULL
+         WHERE project = ?
+           AND tool IN ('cloud_steer', 'dashboard_steer', 'update_work', 'send_message', 'update_task')
+           AND detail IS NOT NULL
          ORDER BY id DESC LIMIT 100`,
       )
       .all(repos.project);
+    const matched = new Map<string, WakeDeliveryMode>();
     for (const row of z.array(eventDetailRowSchema).parse(raw)) {
       if (row.detail === null) continue;
       try {
@@ -296,20 +322,35 @@ export function resolveDeepseekWakeMode(
           parsed.success &&
           parsed.data.message_id !== undefined &&
           wanted.has(parsed.data.message_id) &&
-          parsed.data.mode === 'steer'
+          !matched.has(parsed.data.message_id)
         ) {
-          return 'steer';
+          const modeParsed = z.enum(WAKE_DELIVERY_MODES).safeParse(parsed.data.mode);
+          if (modeParsed.success) {
+            matched.set(parsed.data.message_id, modeParsed.data);
+          }
         }
       } catch {
         // ignore non-JSON detail rows
       }
     }
+    if (matched.size === 0) return defaultMode;
+    for (const mode of matched.values()) {
+      if (mode === 'steer') return 'steer';
+    }
     return 'queue';
   } catch {
-    return 'queue';
+    return defaultMode;
   } finally {
     repos.db.close();
   }
+}
+
+/** Backwards-compatible wrapper resolving DSH wake mode (defaults to `queue`). */
+export function resolveDeepseekWakeMode(
+  repoRoot: string,
+  messageIds: readonly string[],
+): WakeDeliveryMode {
+  return resolveWakeDeliveryMode(repoRoot, messageIds, 'queue');
 }
 
 export interface AsyncResumeResult {

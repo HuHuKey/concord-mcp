@@ -227,9 +227,14 @@ export const updateWorkInputShape = {
     .optional()
     .describe('Required for prompt and reply; makes delivery safe to retry'),
   delivery_mode: z
-    .literal('steer')
+    .enum(['steer', 'queue'])
     .optional()
-    .describe('Live delivery mode; steer is the only mode in v1'),
+    .describe(
+      'For prompt/reply: active-session delivery mode — "steer" steers/interrupts an active turn ' +
+        '(local-ipc, Codex app-server turn/steer, or DSH dsh-assign --mode steer); ' +
+        '"queue" queues without interrupting an in-flight turn (Codex codex queue --thread --resume ' +
+        'or DSH dsh-assign --mode queue). Omit to use the receiver default.',
+    ),
   channel_id: channelIdField,
   workspace_id: workspaceIdField,
 } as const;

@@ -81,7 +81,10 @@ const steerAgentInputShape = {
   mode: z
     .enum(['steer', 'queue'])
     .optional()
-    .describe('投递偏好：steer 优先即时纠偏，queue 排队等待接收（默认 steer）。'),
+    .describe(
+      '投递模式（默认 steer）：steer 优先实时插话纠偏（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`）；' +
+        'queue 非打断排队等待当前轮次结束自动接收（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`）。',
+    ),
   idempotency_key: z
     .string()
     .trim()
@@ -245,8 +248,9 @@ export function createScopedCloudMcpServer(
       {
         title: '向指定智能体发送 Steer 指令',
         description:
-          '向指定的本地智能体发送纠偏或派活指令（自动校验当前 OAuth 授权允许的目标智能体范围；' +
-          '目标存在实时 IPC 连接时即时投递，否则写入持久化队列由唤醒器投递）。',
+          '向指定的本地智能体发送纠偏或派活指令（自动校验当前 OAuth 授权允许的目标智能体范围）。' +
+          '支持选择活动会话投递模式：mode="steer" 实时插话纠偏（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`）；' +
+          'mode="queue" 非打断排队（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`），目标休眠时自动拉起唤醒器投递。',
         inputSchema: steerAgentInputShape,
         annotations: {
           readOnlyHint: false,

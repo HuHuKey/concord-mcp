@@ -727,7 +727,19 @@ export function createCloudGatewayHandler(
         const targetAgent = safeDecodeParam(steerMatch[1]);
         const body = await parseFormOrJsonBody(req);
         const content = stringField(body, 'content') ?? '';
-        const modeRaw = stringField(body, 'mode');
+        const modeRaw = (stringField(body, 'mode') ?? stringField(body, 'delivery_mode'))?.trim();
+        if (
+          modeRaw !== undefined &&
+          modeRaw !== '' &&
+          modeRaw !== 'steer' &&
+          modeRaw !== 'queue'
+        ) {
+          sendJson(400, {
+            error: 'invalid_request',
+            error_description: `Invalid mode "${modeRaw}". Supported values: "steer", "queue".`,
+          });
+          return;
+        }
         const mode = modeRaw === 'queue' ? 'queue' : 'steer';
         const expectsReplyRaw = body['expects_reply'];
         const expectsReply =

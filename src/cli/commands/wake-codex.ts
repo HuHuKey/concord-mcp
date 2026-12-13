@@ -7,11 +7,17 @@ import { z } from 'zod';
 import { CodexAppServerAdapter } from '../../relay/adapters.js';
 import { CodexDaemonClient } from '../../relay/codex-client.js';
 import {
+  buildResumeCommand,
+  classifyWakeFailure,
   deriveWakeAgentId,
   findCodexHomeForSession,
   markerFileFor,
   optOutFileFor,
   sessionIdentityBinding,
+  type AsyncResumeResult,
+  type ResumeCommandSpec,
+  type WakeDeliveryMode,
+  type WakeFailureInfo,
   type WakeProvider,
 } from './wake-helpers.js';
 
@@ -409,6 +415,37 @@ export function hasCodexActiveWriterLock(codexHome: string, sessionId: string): 
   return existsSync(join(resolve(codexHome), 'thread-writer-locks', `${sessionId}.lock`));
 }
 
+/** Conservative single-argv UTF-8 byte ceiling for `codex queue --message <TEXT>` (well below Linux 128 KiB MAX_ARG_STRLEN). */
+export const CODEX_QUEUE_MAX_MESSAGE_BYTES = 64 * 1024;
+
+export function isCodexQueuePromptTooLarge(
+  prompt: string,
+  maxBytes = CODEX_QUEUE_MAX_MESSAGE_BYTES,
+): boolean {
+  return Buffer.byteLength(prompt, 'utf8') > maxBytes;
+}
+
+/**
+ * Build a `codex queue --thread <id> --message <text> --resume` command for
+ * non-interrupting active-session delivery (passing `--remote <url>` when set,
+ * otherwise local `-C <sessionCwd>`).
+ */
+export function buildCodexQueueCommand(
+  sessionId: string,
+  sessionCwd: string,
+  prompt: string,
+  options: { readonly remoteUrl?: string | undefined } = {},
+): ResumeCommandSpec {
+  const args: string[] = ['queue', '--thread', sessionId, '--message', prompt, '--resume'];
+  const remote = options.remoteUrl?.trim();
+  if (remote !== undefined && remote !== '') {
+    args.push('--remote', remote);
+  } else if (sessionCwd.trim() !== '') {
+    args.push('-C', sessionCwd);
+  }
+  return { command: 'codex', args };
+}
+
 export function findCodexAppServerSocket(
   sessionId: string,
   preferredHome?: string,
@@ -601,6 +638,263 @@ export async function attemptCodexAppServerWake(options: {
       reason: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+export interface CodexWakeDeliveryOptions {
+  readonly sessionId: string;
+  readonly sessionCwd: string;
+  readonly recipientAgentId: string;
+  readonly prompt: string;
+  readonly messageId: string;
+  readonly effectiveMode: WakeDeliveryMode;
+  readonly explicitQueueRequested?: boolean | undefined;
+  readonly remoteUrl?: string | undefined;
+  readonly activeCodexHome?: string | undefined;
+  readonly wakeTimeoutMs: number;
+  readonly homeDir?: string | undefined;
+  readonly maxQueueMessageBytes?: number | undefined;
+  readonly isStopping?: (() => boolean) | undefined;
+  readonly log?: ((line: string) => void) | undefined;
+  readonly buildEnv: (codexHome: string | undefined) => NodeJS.ProcessEnv;
+  readonly runCommand: (
+    spec: ResumeCommandSpec,
+    codexHomeOverride: string | undefined,
+    timeoutMs: number,
+  ) => Promise<AsyncResumeResult>;
+  readonly attemptAppServer?: (
+    opts: Parameters<typeof attemptCodexAppServerWake>[0],
+  ) => Promise<CodexAppServerWakeAttempt>;
+  readonly discoverCodexHome?: (sessionId: string) => string | undefined;
+  readonly detectLiveState?: (
+    sessionId: string,
+    activeCodexHome: string | undefined,
+    remoteUrl: string | undefined,
+  ) => { readonly hasActiveLock: boolean; readonly hasControlSocket: boolean };
+}
+
+export interface CodexWakeDeliveryResult {
+  readonly delivered: boolean;
+  readonly transport?: 'app_server' | 'codex_queue' | 'exec_resume' | undefined;
+  readonly mode?: 'steer' | 'queue' | 'inject' | undefined;
+  readonly shouldMarkRead: boolean;
+  readonly activeCodexHome?: string | undefined;
+  readonly failure?: WakeFailureInfo | undefined;
+}
+
+/**
+ * Deliver a wake batch to a Codex session using the selected delivery mode:
+ * - `queue`: try `codex queue --thread --message --resume` first (when active/locked or explicitly requested),
+ *   retrying discovered `CODEX_HOME` on `sessionNotFound`, then fall back to live app-server or `codex exec resume`.
+ * - `steer`: prefer live app-server (`turn/steer` when busy, `turn/start` when idle) whenever an active writer lock
+ *   or control socket exists, falling back cleanly to `codex queue --resume` or `codex exec resume`.
+ */
+export async function deliverCodexWake(
+  options: CodexWakeDeliveryOptions,
+): Promise<CodexWakeDeliveryResult> {
+  const homeDir = options.homeDir ?? homedir();
+  const remoteUrl = options.remoteUrl?.trim();
+  const hasRemote = remoteUrl !== undefined && remoteUrl !== '';
+  const isStopping = options.isStopping ?? (() => false);
+  const log =
+    options.log ??
+    ((line: string) => {
+      process.stderr.write(line);
+    });
+  const attemptAppServer = options.attemptAppServer ?? attemptCodexAppServerWake;
+  const discoverCodexHome =
+    options.discoverCodexHome ?? ((sid: string) => findCodexHomeForSession(sid, homeDir, undefined));
+  const maxQueueBytes = options.maxQueueMessageBytes ?? CODEX_QUEUE_MAX_MESSAGE_BYTES;
+  const queueTimeoutMs =
+    options.wakeTimeoutMs > 0 ? Math.min(options.wakeTimeoutMs, 30_000) : 30_000;
+
+  let activeCodexHome = options.activeCodexHome;
+  let triedAppServer = false;
+  let triedCodexQueue = false;
+
+  const liveState =
+    options.detectLiveState !== undefined
+      ? options.detectLiveState(options.sessionId, activeCodexHome, hasRemote ? remoteUrl : undefined)
+      : (() => {
+          const sock = hasRemote
+            ? undefined
+            : findCodexAppServerSocket(options.sessionId, activeCodexHome, homeDir);
+          const lockHome = findCodexHomeForSession(options.sessionId, homeDir, activeCodexHome);
+          const hasActiveLock =
+            (lockHome !== undefined && hasCodexActiveWriterLock(lockHome, options.sessionId)) ||
+            (sock !== undefined && hasCodexActiveWriterLock(sock.codexHome, options.sessionId));
+          return {
+            hasActiveLock,
+            hasControlSocket: hasRemote || sock !== undefined,
+          };
+        })();
+
+  const tryAppServer = async (reasonTag: string): Promise<CodexWakeDeliveryResult | undefined> => {
+    triedAppServer = true;
+    const appRes = await attemptAppServer({
+      sessionId: options.sessionId,
+      recipientAgentId: options.recipientAgentId,
+      prompt: options.prompt,
+      messageId: options.messageId,
+      remoteUrl: hasRemote ? remoteUrl : undefined,
+      activeCodexHome,
+      buildEnv: options.buildEnv,
+      homeDir,
+    });
+    if (isStopping()) return undefined;
+    if (appRes.delivered) {
+      if (appRes.codexHome !== undefined) activeCodexHome = appRes.codexHome;
+      log(
+        `[concord-wake] Delivered to live Codex app-server (mode=${appRes.mode}, receipt=${appRes.receipt ?? 'none'}, via=${reasonTag})\n`,
+      );
+      return {
+        delivered: true,
+        transport: 'app_server',
+        mode: appRes.mode,
+        shouldMarkRead: false,
+        activeCodexHome,
+      };
+    }
+    if (appRes.reason !== 'no_control_socket') {
+      log(`[concord-wake] Live Codex app-server attempt (${reasonTag}) failed: ${appRes.reason}\n`);
+    }
+    return undefined;
+  };
+
+  const tryCodexQueue = async (reasonTag: string): Promise<CodexWakeDeliveryResult | undefined> => {
+    triedCodexQueue = true;
+    if (isCodexQueuePromptTooLarge(options.prompt, maxQueueBytes)) {
+      log(
+        `[concord-wake] Codex queue skipped (${reasonTag}): prompt exceeds ${String(maxQueueBytes)}-byte argv guard; falling back\n`,
+      );
+      return undefined;
+    }
+    const queueSpec = buildCodexQueueCommand(
+      options.sessionId,
+      options.sessionCwd,
+      options.prompt,
+      { remoteUrl: hasRemote ? remoteUrl : undefined },
+    );
+    let queueRes = await options.runCommand(queueSpec, activeCodexHome, queueTimeoutMs);
+    if (isStopping()) return undefined;
+    let queueFailure = classifyWakeFailure(queueRes, queueTimeoutMs);
+    if (queueFailure?.sessionNotFound === true) {
+      const discovered = discoverCodexHome(options.sessionId);
+      if (discovered !== undefined && discovered !== activeCodexHome) {
+        log(
+          `[concord-wake] Session ${options.sessionId} not found in CODEX_HOME=${activeCodexHome ?? '(default)'}; retrying codex queue with CODEX_HOME=${discovered}\n`,
+        );
+        activeCodexHome = discovered;
+        queueRes = await options.runCommand(queueSpec, activeCodexHome, queueTimeoutMs);
+        if (isStopping()) return undefined;
+        queueFailure = classifyWakeFailure(queueRes, queueTimeoutMs);
+      }
+    }
+    if (queueFailure === undefined) {
+      log(
+        `[concord-wake] Delivered to Codex session ${options.sessionId} via codex queue --resume (mode=queue, via=${reasonTag})\n`,
+      );
+      return {
+        delivered: true,
+        transport: 'codex_queue',
+        mode: 'queue',
+        shouldMarkRead: false,
+        activeCodexHome,
+      };
+    }
+    log(
+      `[concord-wake] Codex queue attempt (${reasonTag}) failed (${queueFailure.kind}): ${queueFailure.summary}\n`,
+    );
+    return undefined;
+  };
+
+  const tryExecResume = async (): Promise<CodexWakeDeliveryResult> => {
+    const execSpec = buildResumeCommand(
+      'codex',
+      options.sessionId,
+      options.sessionCwd,
+      options.prompt,
+      {
+        allSessions: true,
+        useStdin: true,
+        ...(hasRemote ? { remoteUrl } : {}),
+      },
+    );
+    let wakeRes = await options.runCommand(execSpec, activeCodexHome, options.wakeTimeoutMs);
+    if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+    let failure = classifyWakeFailure(wakeRes, options.wakeTimeoutMs);
+
+    if (failure?.sessionNotFound === true) {
+      const discovered = discoverCodexHome(options.sessionId);
+      if (discovered !== undefined && discovered !== activeCodexHome) {
+        log(
+          `[concord-wake] Session ${options.sessionId} not found in CODEX_HOME=${activeCodexHome ?? '(default)'}; retrying with CODEX_HOME=${discovered}\n`,
+        );
+        activeCodexHome = discovered;
+        wakeRes = await options.runCommand(execSpec, activeCodexHome, options.wakeTimeoutMs);
+        if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+        failure = classifyWakeFailure(wakeRes, options.wakeTimeoutMs);
+      }
+    }
+
+    if (failure === undefined) {
+      return {
+        delivered: true,
+        transport: 'exec_resume',
+        mode: 'inject',
+        shouldMarkRead: true,
+        activeCodexHome,
+      };
+    }
+
+    if (failure.conflict === true) {
+      if (!triedAppServer) {
+        const appDelivered = await tryAppServer('conflict_fallback');
+        if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+        if (appDelivered !== undefined) return appDelivered;
+      }
+      if (!triedCodexQueue) {
+        const queued = await tryCodexQueue('conflict_fallback');
+        if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+        if (queued !== undefined) return queued;
+      }
+    }
+
+    return { delivered: false, shouldMarkRead: false, activeCodexHome, failure };
+  };
+
+  if (options.effectiveMode === 'queue') {
+    const shouldQueueFirst =
+      liveState.hasActiveLock ||
+      liveState.hasControlSocket ||
+      options.explicitQueueRequested !== false;
+    if (shouldQueueFirst) {
+      const queued = await tryCodexQueue('queue_mode');
+      if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+      if (queued !== undefined) return queued;
+    }
+    if (liveState.hasControlSocket || liveState.hasActiveLock) {
+      const appDelivered = await tryAppServer('queue_fallback');
+      if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+      if (appDelivered !== undefined) return appDelivered;
+    }
+    return tryExecResume();
+  }
+
+  if (liveState.hasControlSocket || liveState.hasActiveLock) {
+    const appDelivered = await tryAppServer(
+      liveState.hasActiveLock ? 'active_lock_socket' : 'control_socket',
+    );
+    if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+    if (appDelivered !== undefined) return appDelivered;
+
+    if (liveState.hasActiveLock) {
+      const queued = await tryCodexQueue('steer_active_lock_fallback');
+      if (isStopping()) return { delivered: false, shouldMarkRead: false, activeCodexHome };
+      if (queued !== undefined) return queued;
+    }
+  }
+
+  return tryExecResume();
 }
 
 /**

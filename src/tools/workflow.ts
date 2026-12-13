@@ -73,6 +73,7 @@ import {
 import { handleUpdateTask, type UpdateTaskResult } from './update-task.js';
 import {
   AgentMessageDeliveryError,
+  handleSendAgentMessage,
   handleSendAgentMessageWithDelivery,
   type AgentMessageDispatcher,
   type SendAgentMessageResult,
@@ -293,23 +294,45 @@ export function handleUpdateWork(
   if (operation === 'record' && input.expects_reply !== undefined) {
     throw new Error('expects_reply applies only to prompt and reply.');
   }
+  if (operation === 'record' && input.delivery_mode !== undefined) {
+    throw new Error('delivery_mode applies only to prompt and reply.');
+  }
   if (operation !== 'record') {
     const resolvedTo =
       input.to_agent_id === undefined ? undefined : resolveTargetAgentId(repos, input.to_agent_id);
-    return handleSendAgentMessageWithDelivery(
-      repos,
-      {
-        operation,
-        agentId: input.agent_id,
-        toAgentId: resolvedTo,
-        replyToMessageId: input.reply_to_message_id,
-        taskId: input.task_id,
-        channelId: input.channel_id,
-        content: input.content,
-        expectsReply: input.expects_reply,
-        idempotencyKey: updateRequired(input.idempotency_key, 'idempotency_key', operation),
-      },
-      dispatcher,
+    const sendInput = {
+      operation,
+      agentId: input.agent_id,
+      toAgentId: resolvedTo,
+      replyToMessageId: input.reply_to_message_id,
+      taskId: input.task_id,
+      channelId: input.channel_id,
+      content: input.content,
+      expectsReply: input.expects_reply,
+      idempotencyKey: updateRequired(input.idempotency_key, 'idempotency_key', operation),
+    };
+    const recordDeliveryMode = (result: SendAgentMessageResult): SendAgentMessageResult => {
+      if (input.delivery_mode !== undefined) {
+        repos.events.record({
+          taskId: result.message.taskId,
+          channelId: result.message.channelId,
+          tool: 'update_work',
+          status: 'success',
+          detail: JSON.stringify({
+            message_id: result.message.messageId,
+            mode: input.delivery_mode,
+            sender_agent_id: result.message.senderAgentId,
+            recipient_agent_id: result.message.recipientAgentId,
+          }),
+        });
+      }
+      return result;
+    };
+    if (input.delivery_mode === 'queue') {
+      return recordDeliveryMode(handleSendAgentMessage(repos, sendInput));
+    }
+    return handleSendAgentMessageWithDelivery(repos, sendInput, dispatcher).then(
+      recordDeliveryMode,
     );
   }
   return handleUpdateTask(repos, {
@@ -1142,6 +1165,7 @@ export function registerWorkflowTools(
       title: '更新进度或发消息',
       description:
         '记录任务进度/决策（operation="record"），或向同一工作区的其他智能体发送实时消息/回复（operation="prompt"/"reply"）。' +
+        '发消息时可通过 delivery_mode="steer"（实时插话纠偏）或 "queue"（非打断排队）选择活动会话投递模式；' +
         '内容请统一使用中文；to_agent_id 优先传规范 agent_id，也支持按唯一活跃别名兜底解析。',
       inputSchema: updateWorkInputShape,
     },
@@ -1247,6 +1271,7 @@ export function registerWorkflowTools(
             receipt: toReceipt(result.message),
             idempotent_replay: result.idempotentReplay,
             delivery: result.delivery,
+            ...(args.delivery_mode === undefined ? {} : { delivery_mode: args.delivery_mode }),
             immediate_mode: result.immediateMode,
             outlook: result.outlook,
           },
