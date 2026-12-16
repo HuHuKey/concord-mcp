@@ -3,7 +3,13 @@ import { handleInspectWork } from './inspect-work.js';
 import { describeReceipt, toReceipt } from '../domain/receipts.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { AgentRecord, Repositories, TaskRecord } from '../db/index.js';
+import type {
+  AgentRecord,
+  CollaboratorRole,
+  Repositories,
+  TaskCollaboratorRecord,
+  TaskRecord,
+} from '../db/index.js';
 import { bindSessionIdentity, sessionIdentity } from '../db/session-identity.js';
 import type { AdapterNotice } from '../adapter-check.js';
 import type { AvailableUpdate } from '../update-notifier.js';
@@ -103,7 +109,9 @@ export const PUBLIC_WORKFLOW_TOOLS = [
 export interface StartWorkResult {
   registration: RegisterAgentResult;
   claim: ClaimWorkResult;
-  resumedBy: 'new_claim' | 'claim' | 'assignment' | 'handoff' | 'reopen';
+  resumedBy: 'new_claim' | 'claim' | 'assignment' | 'handoff' | 'reopen' | 'collaborate';
+  collaborator?: TaskCollaboratorRecord | undefined;
+  collaborators?: TaskCollaboratorRecord[] | undefined;
 }
 
 /**
@@ -188,6 +196,7 @@ function startWork(
   const agentId = registration.agent.agentId;
   const existing = repos.tasks.get(input.task_id);
   let resumedBy: StartWorkResult['resumedBy'] = existing === undefined ? 'new_claim' : 'claim';
+  let joinedCollaborator: TaskCollaboratorRecord | undefined;
 
   if (existing !== undefined) {
     if (existing.status === 'assigned') {
@@ -234,6 +243,30 @@ function startWork(
     } else if (existing.agentId === null) {
       takeProposedTask(repos, existing, agentId);
       resumedBy = 'assignment';
+    } else if (
+      existing.agentId !== agentId &&
+      (existing.status === 'active' || existing.status === 'blocked')
+    ) {
+      const existingCollab = repos.collaborations.getCollaborator(existing.taskId, agentId);
+      const role: CollaboratorRole =
+        existingCollab?.role === 'maintainer'
+          ? 'maintainer'
+          : (input.role ?? existingCollab?.role ?? 'contributor');
+      joinedCollaborator = repos.collaborations.upsertCollaborator({
+        taskId: existing.taskId,
+        agentId,
+        role,
+        branch: input.branch ?? existingCollab?.branch ?? null,
+        worktree: input.worktree ?? existingCollab?.worktree ?? null,
+      });
+      repos.events.record({
+        taskId: existing.taskId,
+        channelId: existing.channelId,
+        tool: 'join_task',
+        status: 'success',
+        detail: role,
+      });
+      resumedBy = 'collaborate';
     }
   }
 
@@ -252,9 +285,20 @@ function startWork(
     risk_tags: input.risk_tags,
     notes: input.notes,
     channel_id: channelId,
+    allow_collaborator: resumedBy === 'collaborate',
   });
 
-  return { registration, claim, resumedBy };
+  return {
+    registration,
+    claim,
+    resumedBy,
+    ...(joinedCollaborator !== undefined
+      ? {
+          collaborator: joinedCollaborator,
+          collaborators: repos.collaborations.listCollaborators(claim.task.taskId),
+        }
+      : {}),
+  };
 }
 
 export function handleStartWork(
@@ -1101,7 +1145,7 @@ export function registerWorkflowTools(
     {
       title: '开始任务',
       description:
-        '修改代码前进入任务：注册/刷新当前智能体、认领或接收任务、声明改动范围并检查文件重叠。' +
+        '修改代码或开始协作前进入任务：注册/刷新当前智能体、认领主任务或直接以协作者身份加入已有主任务（同一需求/实验请共用同一个 task_id，严禁按开发/审查/实验自行拆出 -DEV/-AUDIT/-DSH 等独立任务卡），合并声明改动范围并检查文件重叠。' +
         '任务标题（title）与说明（summary/notes）请使用中文，并建议传入 alias 按委派职责设置简短中文别名。',
       inputSchema: startWorkInputShape,
     },
@@ -1158,28 +1202,57 @@ export function registerWorkflowTools(
             },
           ]
         : [];
+      const splitAdvisories =
+        result.claim.relatedActiveTasks.length > 0
+          ? [
+              {
+                type: 'text' as const,
+                text:
+                  `提示：检测到同前缀活跃主任务 ${result.claim.relatedActiveTasks.map((item) => item.taskId).join(', ')}。` +
+                  `同一需求/实验请共用同一个 task_id 直接调用 start_work 加入协作，勿按开发/审查/实验拆分多张独立任务卡；` +
+                  `若确为独立并行子实验，请显式传入 parent_task_id。`,
+              },
+            ]
+          : [];
+      const headline =
+        result.resumedBy === 'collaborate'
+          ? `Joined shared task ${task.taskId} as ${result.collaborator?.role ?? 'contributor'} ` +
+            `(owner: ${task.agentId ?? 'unassigned'}); status ${task.status}, version ${String(task.version)}, ` +
+            `${String(result.claim.overlaps.length)} overlap(s).`
+          : `Started ${task.taskId}; status ${task.status}, version ${String(task.version)}, ` +
+            `${String(result.claim.overlaps.length)} overlap(s).`;
       return withSessionAdvisories(
         {
           content: [
             {
               type: 'text',
-              text: withWorkspaceText(
-                `Started ${task.taskId}; status ${task.status}, version ${String(task.version)}, ` +
-                  `${String(result.claim.overlaps.length)} overlap(s).`,
-                workspace,
-              ),
+              text: withWorkspaceText(headline, workspace),
             },
             ...extraAdvisories,
+            ...splitAdvisories,
           ],
           structuredContent: {
             ...workspaceStructured(workspace),
             ...taskFields(task),
             resumed_by: result.resumedBy,
+            ...(result.collaborator !== undefined
+              ? {
+                  collaborator_role: result.collaborator.role,
+                  collaborators: result.collaborators ?? [],
+                }
+              : {}),
             ...(unmonitoredCustomId ? { receiver_unmonitored: true } : {}),
             overlaps: result.claim.overlaps.map((overlap) => ({
               task_id: overlap.taskId,
               title: overlap.title,
               reasons: overlap.reasons,
+            })),
+            related_active_tasks: result.claim.relatedActiveTasks.map((item) => ({
+              task_id: item.taskId,
+              title: item.title,
+              owner_agent_id: item.ownerAgentId,
+              status: item.status,
+              reason: item.reason,
             })),
             breadth_reasons: result.claim.breadthReasons,
           },
@@ -1458,7 +1531,7 @@ export function registerWorkflowTools(
     {
       title: '完成或交接任务',
       description:
-        '记录完整的变更证据，并原子化地将任务保留为交接状态（handoff）、标记待审（review_ready，必须通过 needs_review_from 指定审核人，系统自动将任务归属转交给审核人，审核人可选择 finish_work(complete/closed) 结项或 transfer_work(action="reject") 打回）或结束关闭（complete/closed）。',
+        '记录完整的变更证据，并原子化地将任务保留为阶段交接状态（handoff；同卡协作者 contributor/maintainer 也可调用 outcome="handoff" 提交本阶段交付证据而不关闭主卡）、标记待审（review_ready，必须通过 needs_review_from 指定审核人，系统自动将任务归属转交给审核人，审核人可选择 finish_work(complete/closed) 结项或 transfer_work(action="reject") 打回）或由负责人结束关闭（complete/closed）。',
       inputSchema: finishWorkInputShape,
     },
     (args, extra) => {

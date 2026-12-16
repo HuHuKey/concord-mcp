@@ -2,6 +2,10 @@ import type { Repositories, TaskRecord } from '../db/index.js';
 import { assessClaimBreadth } from '../domain/decomposition.js';
 import type { ClaimWorkInput } from '../domain/operations.js';
 import { CLAIMED_STATUSES, detectOverlaps, type OverlapWarning } from '../domain/overlap.js';
+import {
+  findRelatedActiveTasks,
+  type RelatedTaskWarning,
+} from '../domain/task-split-guard.js';
 import { resolvePathsFromCheckout } from '../workspaces/overlap-paths.js';
 
 export interface ClaimWorkResult {
@@ -27,6 +31,11 @@ export interface ClaimWorkResult {
    * claim or when nothing new was declared.
    */
   scopeAdded: string[];
+  /**
+   * Advisory warnings when a newly created top-level task looks like a role/stage
+   * split of an already-open task (e.g. `FOO-DEV` alongside `FOO`).
+   */
+  relatedActiveTasks: RelatedTaskWarning[];
 }
 
 /** Union of two label lists, de-duplicated, existing entries first. */
@@ -59,6 +68,7 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
     throw new Error(`Agent ${input.agent_id} is not registered. Call start_work first.`);
   }
   if (
+    input.allow_collaborator !== true &&
     existing?.agentId !== null &&
     existing?.agentId !== undefined &&
     input.agent_id !== existing.agentId
@@ -79,9 +89,12 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
     riskTags: existing ? mergeUnique(existing.riskTags, inputRiskTags) : inputRiskTags,
   };
 
-  const activeOthers = repos.tasks
-    .list()
-    .filter((task) => task.taskId !== input.task_id && CLAIMED_STATUSES.has(task.status));
+  const allTasks = repos.tasks.list();
+  const activeOthers = allTasks.filter(
+    (task) => task.taskId !== input.task_id && CLAIMED_STATUSES.has(task.status),
+  );
+  const relatedActiveTasks =
+    existing === undefined ? findRelatedActiveTasks(input.task_id, parentTaskId, allTasks) : [];
   const pathsFromCheckout = resolvePathsFromCheckout(repos.checkoutRoot, [
     scope.expectedFiles,
     ...activeOthers.map((task) => task.expectedFiles),
@@ -149,5 +162,6 @@ export function handleClaimWork(repos: Repositories, input: ClaimWorkInput): Cla
     checkedAgainst: activeOthers.length,
     breadthReasons: assessClaimBreadth(scope),
     scopeAdded,
+    relatedActiveTasks,
   };
 }
