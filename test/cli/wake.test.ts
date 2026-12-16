@@ -15,6 +15,7 @@ import {
   extractMonitorMessageIds,
   findConcordRepo,
   resolveWakeTimeoutMs,
+  shouldEmitJoinAdditionalContext,
   wakeExecutablePath,
   shouldAutoJoinConcord,
 } from '../../src/cli/commands/wake.js';
@@ -158,5 +159,17 @@ describe('concord wake & multi-harness adapters', () => {
     ).toMatchObject({ kind: 'exit' });
 
     expect(classifyWakeFailure({ status: 0, signal: null, stderr: '' }, 3_600_000)).toBeUndefined();
+  });
+
+  it('emits UserPromptSubmit join additionalContext only on first join or identity change', () => {
+    // First join (not opted in yet)
+    expect(shouldEmitJoinAdditionalContext(true, false, '', 'codex:abc')).toBe(true);
+    // Already opted in with the same agent_id -> suppress duplicate banner
+    expect(shouldEmitJoinAdditionalContext(true, true, 'codex:abc', 'codex:abc')).toBe(false);
+    // Rebound to a different agent_id -> emit updated identity
+    expect(shouldEmitJoinAdditionalContext(true, true, 'codex:old', 'codex:new')).toBe(true);
+    // Prompt did not trigger join -> silent
+    expect(shouldEmitJoinAdditionalContext(false, false, '', 'codex:abc')).toBe(false);
+    expect(shouldEmitJoinAdditionalContext(false, true, 'codex:abc', 'codex:abc')).toBe(false);
   });
 });

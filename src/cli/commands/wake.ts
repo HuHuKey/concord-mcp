@@ -750,7 +750,7 @@ function runHookPromptSubmit(provider: WakeProvider): void {
   writeFileSync(markerPath, `${agentId}\n`, 'utf8');
   spawnDetachedWatcher(repoRoot, provider, sessionId, agentId, cwd);
 
-  if (wantsJoin) {
+  if (shouldEmitJoinAdditionalContext(wantsJoin, optedIn, previousIdentity, agentId)) {
     process.stdout.write(
       JSON.stringify({
         hookSpecificOutput: {
@@ -763,6 +763,15 @@ function runHookPromptSubmit(provider: WakeProvider): void {
       }),
     );
   }
+}
+
+export function shouldEmitJoinAdditionalContext(
+  wantsJoin: boolean,
+  optedIn: boolean,
+  previousIdentity: string,
+  agentId: string,
+): boolean {
+  return wantsJoin && !(optedIn && previousIdentity === agentId);
 }
 
 function runHookDrain(provider: WakeProvider, format: 'post-tool-use' | 'stop'): void {
