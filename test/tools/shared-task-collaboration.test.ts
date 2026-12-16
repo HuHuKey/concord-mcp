@@ -84,7 +84,7 @@ describe('shared-task multi-role collaboration (single card across coordinator/d
     const devStageHandoff = handleFinishWork(repos, {
       task_id: 'SP-TP-K1-LEAN-20261216',
       agent_id: 'antigravity:dev2',
-      expected_version: 1,
+      expected_version: runnerJoined.claim.task.version,
       outcome: 'handoff',
       what_changed: '开发阶段完成，提交干净 SHA 并通过冒烟测试',
       changed_files: ['scripts/run_k1_lean.py'],
@@ -99,7 +99,7 @@ describe('shared-task multi-role collaboration (single card across coordinator/d
       handleFinishWork(repos, {
         task_id: 'SP-TP-K1-LEAN-20261216',
         agent_id: 'antigravity:dev2',
-        expected_version: 1,
+        expected_version: devStageHandoff.task.version,
         outcome: 'complete',
         what_changed: '试图直接结项',
       }),
@@ -129,7 +129,7 @@ describe('shared-task multi-role collaboration (single card across coordinator/d
     const completed = handleFinishWork(repos, {
       task_id: 'SP-TP-K1-LEAN-20261216',
       agent_id: 'codex:coordinator',
-      expected_version: 1,
+      expected_version: devStageHandoff.task.version,
       outcome: 'complete',
       what_changed: '终审验收完成并封板',
     });

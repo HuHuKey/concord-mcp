@@ -491,6 +491,16 @@ describe('simplified workflow MCP contract', () => {
           agent_id: 'codex:owner',
         },
       });
+      await harness.client.callTool({
+        name: 'finish_work',
+        arguments: {
+          task_id: 'TASK-OWNED',
+          agent_id: 'codex:owner',
+          expected_version: 1,
+          outcome: 'complete',
+          what_changed: 'Finished owned work',
+        },
+      });
 
       const rejected = await harness.client.callTool({
         name: 'start_work',
