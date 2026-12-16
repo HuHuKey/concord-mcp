@@ -10,6 +10,7 @@ import { handleGetWorkState, WORK_STATE_URI } from '../tools/get-work-state.js';
 import { inspectWorkResponse } from '../tools/inspect-work-response.js';
 import { handleInspectWork } from '../tools/inspect-work.js';
 import { handleSteerAgent, type SteerWatcherEnsurer } from '../tools/steer-agent.js';
+import { registerWorkflowTools } from '../tools/workflow.js';
 import {
   buildSingleTaskProgress,
   buildTaskProgressSnapshot,
@@ -98,10 +99,11 @@ const steerAgentInputShape = {
  *
  * Strictly enforces least privilege:
  * - `progress:read` exposes ONLY read-only progress/inspection tools & resources.
- * - `agent:steer` adds ONLY `steer_agent`, bound to `principal.subject` and
+ * - `agent:steer` adds `steer_agent`, bound to `principal.subject` and
  *   restricted by `principal.allowedAgents`.
- * - Mutating workspace workflow tools (`start_work`, `finish_work`, `transfer_work`,
- *   etc.) are NEVER registered on this server.
+ * - `workflow:write` (explicitly opt-in) registers the full Concord workflow toolset
+ *   (`start_work`, `update_work`, `transfer_work`, `collaborate_work`, `finish_work`,
+ *   `set_alias`, channel tools, etc.) bound to `principal.subject` as operator identity.
  */
 export function createScopedCloudMcpServer(
   principal: OAuthTokenPrincipal,
@@ -116,6 +118,7 @@ export function createScopedCloudMcpServer(
   const workspaceId = workspaceIdForRoot(deps.repoRoot);
   const canRead = principal.scopes.includes('progress:read');
   const canSteer = principal.scopes.includes('agent:steer');
+  const canWriteWorkflow = principal.scopes.includes('workflow:write');
 
   const server = new McpServer(
     { name: 'concord-mcp-cloud-gateway', version: VERSION },
@@ -221,7 +224,8 @@ export function createScopedCloudMcpServer(
       },
     );
 
-    server.registerTool(
+    if (!canWriteWorkflow) {
+      server.registerTool(
       'inspect_work',
       {
         title: '只读查看工作状态',
@@ -240,6 +244,7 @@ export function createScopedCloudMcpServer(
         return inspectWorkResponse(result, undefined);
       },
     );
+    }
   }
 
   if (canSteer) {
@@ -286,6 +291,24 @@ export function createScopedCloudMcpServer(
     );
   }
 
+  if (canWriteWorkflow) {
+    registerWorkflowTools(
+      server,
+      deps.repos,
+      () => {
+        deps.onWrite?.();
+      },
+      undefined,
+      {
+        agentId: principal.subject,
+        kind: 'remote-oauth',
+        origin: 'operator',
+      },
+      undefined,
+      deps.dispatcher,
+    );
+  }
+
   return server;
 }
 
@@ -320,7 +343,9 @@ export function renderConsentPage(params: {
     const desc =
       scope === 'progress:read'
         ? '只读访问任务进度、更新日志、交接记录、成员状态与瓶颈诊断'
-        : '向指定本地智能体发送 Steer 纠偏/派活指令';
+        : scope === 'agent:steer'
+          ? '向指定本地智能体发送 Steer 纠偏/派活指令'
+          : '完整工作流读写权限（认领/更新/移交/完成任务、文件锁与频道协作）';
     return `<label class="row"><input type="checkbox" name="scope" value="${escapeHtml(scope)}" ${checked} /><span><strong>${escapeHtml(scope)}</strong> — ${escapeHtml(desc)}</span></label>`;
   }).join('\n');
 
