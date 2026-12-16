@@ -36,6 +36,7 @@ export function handleReviewReady(repos: Repositories, input: ReviewReadyInput):
       openQuestions: input.open_questions ?? [],
       provenance: toProvenance(input.provenance),
     });
+    const targetAgentId = input.reviewer_agent_id ?? existing.agentId;
     const updated =
       input.expected_version === undefined
         ? repos.tasks.updateStatus(input.task_id, 'review_ready')
@@ -43,12 +44,26 @@ export function handleReviewReady(repos: Repositories, input: ReviewReadyInput):
             taskId: input.task_id,
             expectedVersion: input.expected_version,
             status: 'review_ready',
-            agentId: existing.agentId,
+            agentId: targetAgentId,
             assignedAgentId: null,
             leaseExpiresAt: null,
           });
     if (updated === undefined) {
       throw new Error(`Task ${input.task_id} changed while review evidence was recorded.`);
+    }
+    if (input.reviewer_agent_id !== undefined && input.expected_version !== undefined) {
+      repos.ownershipEvents.record({
+        taskId: input.task_id,
+        transition: 'review_transfer',
+        actorAgentId: input.actor_agent_id ?? existing.agentId ?? input.reviewer_agent_id,
+        fromAgentId: existing.agentId,
+        toAgentId: input.reviewer_agent_id,
+        fromStatus: existing.status,
+        toStatus: updated.status,
+        fromVersion: existing.version,
+        toVersion: updated.version,
+        reason: input.plan_summary,
+      });
     }
     repos.events.record({
       taskId: input.task_id,

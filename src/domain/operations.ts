@@ -83,6 +83,7 @@ export type HandoffInput = FinishEvidenceInput & {
   ready_for_review?: boolean | undefined;
   agent_id?: string | undefined;
   expected_version?: number | undefined;
+  reviewer_agent_id?: string | undefined;
 };
 
 export type ReviewReadyInput = Pick<
@@ -97,6 +98,8 @@ export type ReviewReadyInput = Pick<
 > & {
   plan_summary: string;
   expected_version?: number | undefined;
+  actor_agent_id?: string | undefined;
+  reviewer_agent_id?: string | undefined;
 };
 
 /** Ownership actions always name their actor: `agent_id` is optional on the
@@ -129,6 +132,11 @@ export type CloseTaskInput = TransferActorInput & {
 
 export type ReopenTaskInput = Require<
   TransferActorInput & Pick<TransferWorkInput, 'reason'>,
+  'reason'
+>;
+
+export type RejectReviewInput = Require<
+  TransferActorInput & Pick<TransferWorkInput, 'reason' | 'to_agent_id'>,
   'reason'
 >;
 

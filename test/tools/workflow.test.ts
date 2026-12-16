@@ -235,6 +235,7 @@ describe('simplified workflow MCP contract', () => {
           agent_id: 'codex:owner',
           expected_version: 1,
           outcome: 'review_ready',
+          needs_review_from: ['codex:owner'],
           what_changed: 'Consolidated the lifecycle',
           tests_run: ['pnpm test'],
         },
@@ -1011,6 +1012,173 @@ describe('one identity per session', () => {
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).toContain('concord inbox register');
       expect(repos.agents.list()).toHaveLength(0);
+    } finally {
+      await close(harness);
+    }
+  });
+
+  it('gives actionable guidance when transfer_work or update_work arguments are confused', async () => {
+    const harness = await connect(repos);
+    try {
+      const badTransfer = await harness.client.callTool({
+        name: 'transfer_work',
+        arguments: {
+          operation: 'assign',
+          task_id: 'SP-TP-1',
+          to_agent_id: 'antigravity:1',
+          expected_version: 0,
+        },
+      });
+      expect(badTransfer.isError).toBe(true);
+      expect(JSON.stringify(badTransfer.content)).toMatch(
+        /action.*operation.*start_work.*update_work\(operation=\\"prompt\\"\).*expected_version/su,
+      );
+
+      const badUpdate = await harness.client.callTool({
+        name: 'update_work',
+        arguments: {
+          operation: 'assign',
+          content: '请接手这个任务',
+        },
+      });
+      expect(badUpdate.isError).toBe(true);
+      expect(JSON.stringify(badUpdate.content)).toMatch(/transfer_work.*action/u);
+    } finally {
+      await close(harness);
+    }
+  });
+
+  it('requires reviewer on review_ready, auto-transfers ownership, and lets reviewer reject or finish', async () => {
+    const harness = await connect(repos);
+    try {
+      await harness.client.callTool({
+        name: 'start_work',
+        arguments: {
+          task_id: 'REV-1',
+          title: '实现审核流转',
+          kind: 'codex',
+          agent_id: 'codex:author',
+          alias: '开发工位',
+        },
+      });
+      await harness.client.callTool({
+        name: 'set_alias',
+        arguments: {
+          agent_id: 'antigravity:reviewer',
+          alias: '代码评审',
+        },
+      });
+      await harness.client.callTool({
+        name: 'update_work',
+        arguments: {
+          task_id: 'REV-1',
+          agent_id: 'codex:author',
+          kind: 'progress',
+          content: '完成初版实现',
+        },
+      });
+
+      // Missing needs_review_from is rejected
+      const missingReviewer = await harness.client.callTool({
+        name: 'finish_work',
+        arguments: {
+          task_id: 'REV-1',
+          agent_id: 'codex:author',
+          expected_version: 1,
+          outcome: 'review_ready',
+          what_changed: '提交评审',
+        },
+      });
+      expect(missingReviewer.isError).toBe(true);
+      expect(JSON.stringify(missingReviewer.content)).toContain('needs_review_from');
+
+      // Submitting with reviewer alias auto-transfers ownership to reviewer
+      const submitted = await harness.client.callTool({
+        name: 'finish_work',
+        arguments: {
+          task_id: 'REV-1',
+          agent_id: 'codex:author',
+          expected_version: 1,
+          outcome: 'review_ready',
+          needs_review_from: ['代码评审'],
+          what_changed: '完成初版实现，请审核',
+        },
+      });
+      expect(submitted.isError).not.toBe(true);
+      expect(repos.tasks.get('REV-1')).toMatchObject({
+        status: 'review_ready',
+        agentId: 'antigravity:reviewer',
+        version: 2,
+      });
+
+      // Reviewer rejects -> returns to original author automatically as active
+      const rejected = await harness.client.callTool({
+        name: 'transfer_work',
+        arguments: {
+          task_id: 'REV-1',
+          action: 'reject',
+          agent_id: 'antigravity:reviewer',
+          expected_version: 2,
+          reason: '缺少边界条件测试',
+        },
+      });
+      expect(rejected.isError).not.toBe(true);
+      expect(repos.tasks.get('REV-1')).toMatchObject({
+        status: 'active',
+        agentId: 'codex:author',
+        version: 3,
+      });
+
+      // Author fixes and re-submits for review
+      const resubmitted = await harness.client.callTool({
+        name: 'finish_work',
+        arguments: {
+          task_id: 'REV-1',
+          agent_id: 'codex:author',
+          expected_version: 3,
+          outcome: 'review_ready',
+          needs_review_from: ['代码评审'],
+          what_changed: '已补齐边界条件测试',
+        },
+      });
+      expect(resubmitted.isError).not.toBe(true);
+      expect(repos.tasks.get('REV-1')).toMatchObject({
+        status: 'review_ready',
+        agentId: 'antigravity:reviewer',
+        version: 4,
+      });
+
+      // Reviewer approves and finishes the task directly
+      const approved = await harness.client.callTool({
+        name: 'finish_work',
+        arguments: {
+          task_id: 'REV-1',
+          agent_id: 'antigravity:reviewer',
+          expected_version: 4,
+          outcome: 'complete',
+          what_changed: '审核通过，准予结项',
+        },
+      });
+      expect(approved.isError).not.toBe(true);
+      expect(repos.tasks.get('REV-1')).toMatchObject({
+        status: 'complete',
+        agentId: 'antigravity:reviewer',
+        version: 5,
+      });
+
+      // Both prior updates and ownership history remain intact
+      const updates = repos.taskUpdates.listByTask('REV-1');
+      expect(updates.map((u) => u.content)).toEqual([
+        '完成初版实现',
+        '【审核打回】缺少边界条件测试',
+      ]);
+      const history = repos.ownershipEvents.listByTask('REV-1');
+      expect(history.map((e) => e.transition)).toEqual([
+        'review_transfer',
+        'review_reject',
+        'review_transfer',
+        'close',
+      ]);
     } finally {
       await close(harness);
     }

@@ -30,7 +30,15 @@ export type SemanticTelemetryEvent =
       event_type: 'task_lifecycle';
       task_flow_id: string;
       transition:
-        'finish' | 'assign' | 'accept' | 'decline' | 'release' | 'reassign' | 'offer' | 'reopen';
+        | 'finish'
+        | 'assign'
+        | 'accept'
+        | 'decline'
+        | 'release'
+        | 'reassign'
+        | 'offer'
+        | 'reopen'
+        | 'reject';
       status: string;
       elapsed_ms: number | null;
     }

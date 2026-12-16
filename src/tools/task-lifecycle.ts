@@ -11,6 +11,7 @@ import type {
   AssignTaskInput,
   CloseTaskInput,
   ReassignTaskInput,
+  RejectReviewInput,
   ReleaseTaskInput,
   ReopenTaskInput,
 } from '../domain/operations.js';
@@ -46,7 +47,10 @@ function registeredAgent(repos: Repositories, agentId: string): AgentRecord {
 function taskAtVersion(repos: Repositories, taskId: string, expectedVersion: number): TaskRecord {
   const task = repos.tasks.get(taskId);
   if (task === undefined) {
-    throw new Error(`Task ${taskId} is not claimed.`);
+    throw new Error(
+      `Task ${taskId} does not exist (not claimed). transfer_work / finish_work only operate on existing tasks (expected_version >= 1); ` +
+        `create the task first with start_work, or delegate work to a peer via update_work(operation="prompt").`,
+    );
   }
   if (task.version !== expectedVersion) {
     throw new Error(
@@ -344,4 +348,53 @@ export function handleReopenTask(repos: Repositories, input: ReopenTaskInput): T
     leaseExpiresAt: null,
     reason: input.reason,
   });
+}
+
+export function handleRejectReview(
+  repos: Repositories,
+  input: RejectReviewInput,
+): TaskLifecycleResult {
+  const actor = registeredAgent(repos, input.agent_id);
+  const task = taskAtVersion(repos, input.task_id, input.expected_version);
+  if (task.status !== 'review_ready') {
+    throw new Error(
+      `Task ${task.taskId} is ${task.status}, not review_ready; reject only applies to tasks waiting for review.`,
+    );
+  }
+  requireOwner(task, actor);
+  const returnToAgentId =
+    input.to_agent_id ??
+    [...repos.ownershipEvents.listByTask(task.taskId)]
+      .reverse()
+      .find((event) => event.transition === 'review_transfer' && event.fromAgentId !== null)
+      ?.fromAgentId ??
+    undefined;
+  if (returnToAgentId === undefined) {
+    throw new Error(
+      `Cannot determine the author to return ${task.taskId} to; pass to_agent_id explicitly.`,
+    );
+  }
+  registeredAgent(repos, returnToAgentId);
+  const transact = repos.db.transaction(() => {
+    const result = executeTransition(repos, {
+      task,
+      transition: 'review_reject',
+      tool: 'reject_review',
+      actorAgentId: actor.agentId,
+      status: 'active',
+      agentId: returnToAgentId,
+      assignedAgentId: null,
+      leaseExpiresAt: null,
+      reason: input.reason,
+      eventToAgentId: returnToAgentId,
+    });
+    repos.taskUpdates.create({
+      taskId: task.taskId,
+      kind: 'blocker',
+      content: `【审核打回】${input.reason}`,
+      agent: actor.agentId,
+    });
+    return result;
+  });
+  return transact.immediate();
 }

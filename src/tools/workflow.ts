@@ -66,6 +66,7 @@ import {
   handleAssignTask,
   handleCloseTask,
   handleReassignTask,
+  handleRejectReview,
   handleReleaseTask,
   handleReopenTask,
   type TaskLifecycleResult,
@@ -446,6 +447,15 @@ export function handleTransferWork(
         ...common,
         reason: required(input.reason, 'reason', input.action),
       });
+    case 'reject':
+      return handleRejectReview(repos, {
+        ...common,
+        to_agent_id:
+          input.to_agent_id === undefined
+            ? undefined
+            : resolveTargetAgentId(repos, input.to_agent_id),
+        reason: required(input.reason, 'reason', input.action),
+      });
   }
 }
 
@@ -721,6 +731,26 @@ export function handleFinishWork(
   repos: Repositories,
   input: WithActor<FinishWorkInput>,
 ): FinishWorkResult {
+  let resolvedReviewers = input.needs_review_from;
+  let primaryReviewer: string | undefined;
+  if (input.outcome === 'review_ready') {
+    const rawReviewers = (input.needs_review_from ?? [])
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    if (rawReviewers.length === 0) {
+      throw new Error(
+        '进入 review_ready 状态必须通过 needs_review_from 指定审核人（传目标 agent_id 或唯一活跃别名）；系统会自动将任务归属转交给该审核人。',
+      );
+    }
+    resolvedReviewers = rawReviewers.map((entry) => resolveTargetAgentId(repos, entry));
+    primaryReviewer = resolvedReviewers[0];
+    if (primaryReviewer === undefined || repos.agents.get(primaryReviewer) === undefined) {
+      throw new Error(
+        `指定的审核人 "${rawReviewers[0] ?? ''}" 未注册，无法自动转交审核。请先调用 inspect_work 查看在线成员的 agent_id 或别名。`,
+      );
+    }
+  }
+
   const transact = repos.db.transaction(() => {
     const evidence = handleHandoff(repos, {
       task_id: input.task_id,
@@ -732,7 +762,7 @@ export function handleFinishWork(
       assumptions: input.assumptions,
       decisions: input.decisions,
       guardrails_checked: input.guardrails_checked,
-      needs_review_from: input.needs_review_from,
+      needs_review_from: resolvedReviewers,
       next_steps: input.next_steps,
       ready_for_review: input.outcome === 'review_ready',
       diff_size: input.diff_size,
@@ -741,6 +771,7 @@ export function handleFinishWork(
       reported_outcome: input.reported_outcome,
       agent_id: input.agent_id,
       expected_version: input.expected_version,
+      reviewer_agent_id: primaryReviewer,
     });
 
     if (input.outcome === 'complete' || input.outcome === 'closed') {
@@ -1165,7 +1196,8 @@ export function registerWorkflowTools(
       title: '更新进度或发消息',
       description:
         '记录任务进度/决策（operation="record"），或向同一工作区的其他智能体发送实时消息/回复（operation="prompt"/"reply"）。' +
-        '发消息时可通过 delivery_mode="steer"（实时插话纠偏）或 "queue"（非打断排队）选择活动会话投递模式；' +
+        '发消息时默认采用 delivery_mode="steer"（实时插话立即送达，避免排队导致消息过时）；' +
+        '仅在明确不打断对方当前轮次、需等对方空闲后顺序接续处理时才传 delivery_mode="queue"；' +
         '内容请统一使用中文；to_agent_id 优先传规范 agent_id，也支持按唯一活跃别名兜底解析。',
       inputSchema: updateWorkInputShape,
     },
@@ -1319,8 +1351,9 @@ export function registerWorkflowTools(
     {
       title: '任务交接与流转',
       description:
-        '执行带版本校验的任务归属变更：指派（assign）、接收（accept）、拒绝（decline）、释放（release）、' +
-        '改派（reassign）、附带证据的会话交接（offer）或重开（reopen）。会话交接的变更说明、决策与后续步骤请统一使用中文。',
+        '对【已存在任务】执行带版本校验的归属变更（字段为 `action`，非 `operation`；`expected_version` 必须 >= 1，请先用 inspect_work 获取）：' +
+        '指派（assign）、接收（accept）、拒绝（decline）、释放（release）、改派（reassign）、附带证据的会话交接（offer）、重开（reopen）或审核打回（reject，审核人将 review_ready 任务退回给原开发并切回 active）。' +
+        '不支持新建任务：新建任务请先调用 start_work，向同伴派活/发消息请用 update_work(operation="prompt")。',
       inputSchema: transferWorkInputShape,
     },
     (args, extra) => {
@@ -1392,7 +1425,7 @@ export function registerWorkflowTools(
     {
       title: '完成或交接任务',
       description:
-        '记录完整的中文变更证据，并原子化地将任务保留为交接状态（handoff）、标记待审（review_ready）或结束关闭（complete/closed）。',
+        '记录完整的变更证据，并原子化地将任务保留为交接状态（handoff）、标记待审（review_ready，必须通过 needs_review_from 指定审核人，系统自动将任务归属转交给审核人，审核人可选择 finish_work(complete/closed) 结项或 transfer_work(action="reject") 打回）或结束关闭（complete/closed）。',
       inputSchema: finishWorkInputShape,
     },
     (args, extra) => {
@@ -1427,8 +1460,12 @@ export function registerWorkflowTools(
             {
               type: 'text',
               text: withWorkspaceText(
-                `Finished ${result.task.taskId}; status ${result.task.status}, ` +
-                  `version ${String(result.task.version)}.`,
+                args.outcome === 'review_ready'
+                  ? `Finished ${result.task.taskId}; status ${result.task.status}, ` +
+                    `transferred to reviewer ${result.task.agentId ?? 'unassigned'}, ` +
+                    `version ${String(result.task.version)}.`
+                  : `Finished ${result.task.taskId}; status ${result.task.status}, ` +
+                    `version ${String(result.task.version)}.`,
                 workspace,
               ),
             },

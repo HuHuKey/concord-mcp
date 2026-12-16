@@ -108,6 +108,8 @@ export function handleHandoff(repos: Repositories, input: HandoffInput): Handoff
         open_questions: input.open_questions,
         provenance: input.provenance,
         expected_version: input.expected_version,
+        actor_agent_id: input.agent_id,
+        reviewer_agent_id: input.reviewer_agent_id,
       });
     }
     const task = reviewReady ? repos.tasks.get(input.task_id) : activityTask;

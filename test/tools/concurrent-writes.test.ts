@@ -92,6 +92,7 @@ describe('concurrent workflow writes', () => {
         agent_id: 'agent-a',
         expected_version: 1,
         outcome: 'review_ready',
+        needs_review_from: ['agent-a'],
         what_changed: 'The other agent finished first',
       });
     });
@@ -103,6 +104,7 @@ describe('concurrent workflow writes', () => {
         agent_id: 'agent-a',
         expected_version: 1,
         outcome: 'review_ready',
+        needs_review_from: ['agent-a'],
         what_changed: 'This agent finished too',
       });
     } catch (error) {

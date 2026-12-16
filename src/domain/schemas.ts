@@ -28,10 +28,24 @@ const agentIdField = z
   );
 
 const taskVersionField = z
-  .number()
-  .int()
-  .positive()
-  .describe('Task version last read by the caller; stale versions are rejected');
+  .number({
+    error:
+      'expected_version 必须是 >= 1 的正整数（请先调用 inspect_work 获取任务当前 version）。' +
+      'transfer_work / finish_work 仅适用于已存在的任务，不能传 0 或用于新建任务；' +
+      '若要新建任务请先调用 start_work，若要向同伴派活/发消息请用 update_work(operation="prompt")。',
+  })
+  .int({
+    error: 'expected_version 必须是 >= 1 的正整数（请先调用 inspect_work 获取任务当前 version）。',
+  })
+  .positive({
+    error:
+      'expected_version 必须 >= 1，不能传 0。transfer_work / finish_work 仅适用于已存在的任务；' +
+      '若任务尚未创建，请先调用 start_work 创建任务（创建后 version 为 1），或直接用 update_work(operation="prompt") 向同伴派活；' +
+      '若任务已存在，请先调用 inspect_work 读取当前 version。',
+  })
+  .describe(
+    '已存在任务的当前版本号（正整数 >= 1，请先用 inspect_work 获取；不能传 0，新建任务请用 start_work）',
+  );
 
 const workspaceIdField = z
   .string()
@@ -180,7 +194,11 @@ export type InspectWorkInput = z.infer<z.ZodObject<typeof inspectWorkInputShape>
 
 export const updateWorkInputShape = {
   operation: z
-    .enum(['record', 'prompt', 'reply'])
+    .enum(['record', 'prompt', 'reply'], {
+      error:
+        'update_work 的 operation 仅支持 "record" | "prompt" | "reply"（默认 record；prompt/reply 用于向同伴发消息或派活）。' +
+        '若要变更已有任务的归属（assign/accept/decline/release/reassign/offer/reopen），请改用 transfer_work 并传字段 `action`。',
+    })
     .optional()
     .describe('Defaults to record; prompt and reply deliver live inter-agent messages'),
   task_id: taskIdField.optional().describe('Required for record; optional context for prompts'),
@@ -230,10 +248,9 @@ export const updateWorkInputShape = {
     .enum(['steer', 'queue'])
     .optional()
     .describe(
-      'For prompt/reply: active-session delivery mode — "steer" steers/interrupts an active turn ' +
-        '(local-ipc, Codex app-server turn/steer, or DSH dsh-assign --mode steer); ' +
-        '"queue" queues without interrupting an in-flight turn (Codex codex queue --thread --resume ' +
-        'or DSH dsh-assign --mode queue). Omit to use the receiver default.',
+      'For prompt/reply: active-session delivery mode (defaults to "steer") — ' +
+        '"steer" (default) steers/delivers immediately into an active turn (local-ipc, Codex app-server turn/steer, or DSH dsh-assign --mode steer) to avoid stale queued updates; ' +
+        '"queue" queues without interrupting an in-flight turn (Codex codex queue --thread --resume or DSH dsh-assign --mode queue) — use only when you explicitly want the recipient to finish its current turn first.',
     ),
   channel_id: channelIdField,
   workspace_id: workspaceIdField,
@@ -248,16 +265,31 @@ const transferWorkActionValues = [
   'reassign',
   'offer',
   'reopen',
+  'reject',
 ] as const;
 
 export const transferWorkInputShape = {
   task_id: taskIdField,
   action: z
-    .enum(transferWorkActionValues)
-    .describe('Ownership action to apply through the versioned task state machine'),
+    .enum(transferWorkActionValues, {
+      error:
+        'transfer_work 必须传字段 `action`（注意不是 `operation`，`operation` 仅用于 update_work），' +
+        '可选值：assign | accept | decline | release | reassign | offer | reopen | reject（审核打回 review_ready 任务给原开发）。' +
+        '注意：transfer_work 仅用于流转已存在的任务（需先存在且 expected_version >= 1），不支持新建任务；' +
+        '若要新建任务请先调用 start_work，若只是向同伴派活/发消息请用 update_work(operation="prompt")。',
+    })
+    .describe(
+      '任务归属变更动作（字段名为 action，非 operation；reject 用于审核人打回 review_ready 任务并退回原开发；仅适用于已存在任务，新建任务请用 start_work，派活发消息请用 update_work(operation="prompt")）',
+    ),
   agent_id: agentIdField,
   expected_version: taskVersionField,
-  to_agent_id: z.string().min(1).optional().describe('Required for assign, reassign, and offer'),
+  to_agent_id: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Required for assign, reassign, and offer; optional for reject (defaults to the author who submitted the task for review)',
+    ),
   handoff_id: z
     .number()
     .int()
@@ -267,7 +299,11 @@ export const transferWorkInputShape = {
   lease_seconds: z.number().int().positive().optional(),
   expires_seconds: z.number().int().positive().optional(),
   force: z.boolean().optional(),
-  reason: z.string().min(1).optional(),
+  reason: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('变更或打回原因（decline/reassign/reopen/reject 时必填）'),
   what_changed: evidenceInputShape.what_changed.optional().describe('Required for offer'),
   changed_files: evidenceInputShape.changed_files,
   tests_run: evidenceInputShape.tests_run,
@@ -287,9 +323,16 @@ export const finishWorkInputShape = {
   outcome: z
     .enum(['handoff', 'review_ready', 'complete', 'closed'])
     .default('complete')
-    .describe('Final task state; handoff records evidence without changing lifecycle state'),
+    .describe(
+      'Final task state; review_ready requires needs_review_from and automatically transfers ownership to the designated reviewer so they can either finish_work(complete/closed) or transfer_work(action="reject")',
+    ),
   ...evidenceInputShape,
-  needs_review_from: z.array(z.string()).optional().describe('Who should review'),
+  needs_review_from: z
+    .array(z.string())
+    .optional()
+    .describe(
+      '审核人列表（传 agent_id 或唯一活跃别名）；当 outcome="review_ready" 时必填，系统会自动将任务归属转交给首位审核人',
+    ),
   diff_size: z.string().optional().describe('Rough diff size, e.g. +120 / -30'),
   open_questions: z.array(z.string()).optional().describe('Unresolved review questions'),
   provenance: provenanceField,

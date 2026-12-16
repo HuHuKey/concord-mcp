@@ -39,6 +39,7 @@ export const toolNameValues = [
   'expire_handoff',
   'close_task',
   'reopen_task',
+  'reject_review',
   'join_task',
   'leave_task',
   'propose_contribution',
