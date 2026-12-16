@@ -38,9 +38,20 @@ export function handleHandoff(repos: Repositories, input: HandoffInput): Handoff
     throw new Error(`Agent ${input.agent_id} is not registered. Call start_work first.`);
   }
   if (existing.agentId !== null && input.agent_id !== existing.agentId) {
-    throw new Error(
-      `Agent ${input.agent_id ?? '(missing)'} cannot record handoff evidence for ${input.task_id}; current owner is ${existing.agentId}.`,
-    );
+    const collaborator =
+      input.agent_id === undefined
+        ? undefined
+        : repos.collaborations.getCollaborator(existing.taskId, input.agent_id);
+    const canRecordCollaboratorStage =
+      collaborator !== undefined &&
+      collaborator.role !== 'reviewer' &&
+      input.ready_for_review !== true &&
+      (input.status === 'handoff' || input.status === 'in_progress');
+    if (!canRecordCollaboratorStage) {
+      throw new Error(
+        `Agent ${input.agent_id ?? '(missing)'} cannot record handoff evidence for ${input.task_id}; current owner is ${existing.agentId}.`,
+      );
+    }
   }
   if (
     input.ready_for_review === true &&
@@ -83,6 +94,7 @@ export function handleHandoff(repos: Repositories, input: HandoffInput): Handoff
       needsReviewFrom: input.needs_review_from ?? [],
       nextSteps: input.next_steps ?? [],
       reportedOutcome: input.reported_outcome ?? null,
+      fromAgentId: input.agent_id ?? null,
     });
     repos.events.record({
       taskId: input.task_id,

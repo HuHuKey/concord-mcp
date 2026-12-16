@@ -45,7 +45,7 @@ export type ClaimWorkInput = Pick<
   | 'risk_tags'
   | 'notes'
   | 'channel_id'
-> & { agent?: string | undefined };
+> & { agent?: string | undefined; allow_collaborator?: boolean | undefined };
 
 export interface GetTaskContextInput {
   task_id: NonNullable<InspectWorkInput['task_id']>;

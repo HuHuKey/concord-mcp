@@ -4,7 +4,7 @@ export type SemanticTelemetryEvent =
   | {
       event_type: 'claim_evaluated';
       task_flow_id: string;
-      claim_mode: 'new_claim' | 'claim' | 'assignment' | 'handoff' | 'reopen';
+      claim_mode: 'new_claim' | 'claim' | 'assignment' | 'handoff' | 'reopen' | 'collaborate';
       checked_task_count: number;
       overlap_count: number;
       overlap_kinds: string[];

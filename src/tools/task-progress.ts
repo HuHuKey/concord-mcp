@@ -4,6 +4,7 @@ import type {
   AgentMessageRecord,
   HandoffRecord,
   Repositories,
+  TaskCollaboratorRecord,
   TaskRecord,
   TaskStatus,
   TaskUpdateRecord,
@@ -73,6 +74,14 @@ export interface TaskProgressHandoffSummary {
   created_at: string;
 }
 
+export interface TaskProgressCollaborator {
+  agent_id: string;
+  alias: string | null;
+  role: string;
+  branch: string | null;
+  worktree: string | null;
+}
+
 export interface TaskProgressEntry {
   task_id: string;
   title: string;
@@ -81,6 +90,7 @@ export interface TaskProgressEntry {
   channel_id: string;
   agent_id: string | null;
   agent_alias: string | null;
+  collaborators: TaskProgressCollaborator[];
   assigned_agent_id: string | null;
   parent_task_id: string | null;
   branch: string | null;
@@ -302,11 +312,21 @@ function toTaskEntryFromBatch(
   pendingByTask: ReadonlyMap<string, number>,
   updatesByTask: ReadonlyMap<string, TaskUpdateRecord[]>,
   latestHandoffByTask: ReadonlyMap<string, HandoffRecord>,
+  collaboratorsByTask: ReadonlyMap<string, TaskCollaboratorRecord[]>,
 ): TaskProgressEntry {
   const updates = updatesByTask.get(task.taskId) ?? [];
   const recentUpdates =
     updatesPerTask > 0 ? updates.slice(-updatesPerTask).map(formatUpdate) : [];
   const latestHandoff = latestHandoffByTask.get(task.taskId);
+  const collaborators: TaskProgressCollaborator[] = (
+    collaboratorsByTask.get(task.taskId) ?? []
+  ).map((collab) => ({
+    agent_id: collab.agentId,
+    alias: aliasByAgent.get(collab.agentId) ?? null,
+    role: collab.role,
+    branch: collab.branch,
+    worktree: collab.worktree,
+  }));
   return {
     task_id: task.taskId,
     title: task.title,
@@ -315,6 +335,7 @@ function toTaskEntryFromBatch(
     channel_id: task.channelId,
     agent_id: task.agentId,
     agent_alias: task.agentId === null ? null : (aliasByAgent.get(task.agentId) ?? null),
+    collaborators,
     assigned_agent_id: task.assignedAgentId,
     parent_task_id: task.parentTaskId,
     branch: task.branch,
@@ -548,6 +569,15 @@ export function buildTaskProgressSnapshot(
     const selectedIds = filteredTasks.map((t) => t.taskId);
     const updatesByTask = batchLoadTaskUpdates(repos, selectedIds);
     const latestHandoffByTask = batchLoadLatestHandoffs(repos, selectedIds);
+    const collaboratorsByTask = new Map<string, TaskCollaboratorRecord[]>();
+    for (const collab of repos.collaborations.listCollaboratorsForTasks(selectedIds)) {
+      const list = collaboratorsByTask.get(collab.taskId);
+      if (list === undefined) {
+        collaboratorsByTask.set(collab.taskId, [collab]);
+      } else {
+        list.push(collab);
+      }
+    }
     selectedTasks = filteredTasks.map((task) =>
       toTaskEntryFromBatch(
         task,
@@ -556,6 +586,7 @@ export function buildTaskProgressSnapshot(
         msgStats.pendingByTask,
         updatesByTask,
         latestHandoffByTask,
+        collaboratorsByTask,
       ),
     );
   }
@@ -710,6 +741,7 @@ export function buildSingleTaskProgress(
   const handoffRecords = repos.handoffs.listByTask(taskId);
   const handoffs = handoffRecords.map(formatHandoff);
   const latest = handoffRecords.at(-1);
+  const collaborators = repos.collaborations.listCollaborators(taskId);
   return {
     generated_at: new Date(now).toISOString(),
     task: toTaskEntryFromBatch(
@@ -719,6 +751,7 @@ export function buildSingleTaskProgress(
       new Map([[taskId, pendingCount]]),
       new Map([[taskId, activeUpdates]]),
       latest === undefined ? new Map() : new Map([[taskId, latest]]),
+      new Map([[taskId, collaborators]]),
     ),
     all_updates: allUpdates,
     handoffs,

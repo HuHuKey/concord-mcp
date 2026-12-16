@@ -6,7 +6,12 @@ import { z } from 'zod';
  * separate externally validated tools.
  */
 
-const taskIdField = z.string().min(1).describe('Stable task identifier, e.g. TASK-12');
+const taskIdField = z
+  .string()
+  .min(1)
+  .describe(
+    '稳定的主任务 ID（如 TASK-12）；同一需求/实验的多角色协作请共用同一个 task_id，勿按角色拆出 -DEV/-AUDIT/-DSH 等新卡',
+  );
 
 /**
  * The actor's own identity, on every write tool.
@@ -131,6 +136,12 @@ export const startWorkInputShape = {
   alias: claimMetadataField(
     '按当前委派职责设置的简短中文别名（如“回测评审”“前端开发”）；不改变底层调度 agent_id',
   ).optional(),
+  role: z
+    .enum(['contributor', 'reviewer', 'maintainer'])
+    .optional()
+    .describe(
+      '加入已有主任务时的协作角色（默认 contributor，可写进度/决策/阶段交接；reviewer 仅评审与提阻塞；maintainer 可合并提案）',
+    ),
   owner: claimMetadataField('该智能体与任务的人类负责人').optional(),
   model: claimMetadataField('当前使用的模型名称').optional(),
   summary: claimMetadataField('当前工作的一句话中文摘要').optional(),
