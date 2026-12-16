@@ -278,12 +278,32 @@ function updateRequired<T>(value: T | undefined, field: string, operation: strin
   return value;
 }
 
+function resolveUpdateWorkOperation(
+  input: Pick<UpdateWorkInput, 'operation' | 'to_agent_id' | 'reply_to_message_id'>,
+): 'record' | 'prompt' | 'reply' {
+  if (input.operation !== undefined) {
+    if (
+      input.operation === 'record' &&
+      (input.to_agent_id !== undefined || input.reply_to_message_id !== undefined)
+    ) {
+      throw new Error(
+        'to_agent_id and reply_to_message_id apply only to operation="prompt" or "reply", not "record". ' +
+          'To message a peer, set operation="prompt" (with to_agent_id) or operation="reply" (with reply_to_message_id), or omit operation to auto-infer.',
+      );
+    }
+    return input.operation;
+  }
+  if (input.reply_to_message_id !== undefined) return 'reply';
+  if (input.to_agent_id !== undefined) return 'prompt';
+  return 'record';
+}
+
 export function handleUpdateWork(
   repos: Repositories,
   input: WithActor<UpdateWorkInput>,
   dispatcher: AgentMessageDispatcher,
 ): UpdateWorkResult | Promise<UpdateWorkResult> {
-  const operation = input.operation ?? 'record';
+  const operation = resolveUpdateWorkOperation(input);
   if (
     operation !== 'record' &&
     (input.supersedes !== undefined || input.supersede_reason !== undefined)
@@ -293,12 +313,17 @@ export function handleUpdateWork(
     );
   }
   if (operation === 'record' && input.expects_reply !== undefined) {
-    throw new Error('expects_reply applies only to prompt and reply.');
+    throw new Error(
+      'expects_reply applies only to prompt and reply. Pass to_agent_id with operation="prompt" or reply_to_message_id with operation="reply".',
+    );
   }
   if (operation === 'record' && input.delivery_mode !== undefined) {
-    throw new Error('delivery_mode applies only to prompt and reply.');
+    throw new Error(
+      'delivery_mode applies only to prompt and reply. Pass to_agent_id with operation="prompt" or reply_to_message_id with operation="reply".',
+    );
   }
   if (operation !== 'record') {
+    const effectiveDeliveryMode: 'steer' | 'queue' = input.delivery_mode ?? 'steer';
     const resolvedTo =
       input.to_agent_id === undefined ? undefined : resolveTargetAgentId(repos, input.to_agent_id);
     const sendInput = {
@@ -313,23 +338,21 @@ export function handleUpdateWork(
       idempotencyKey: updateRequired(input.idempotency_key, 'idempotency_key', operation),
     };
     const recordDeliveryMode = (result: SendAgentMessageResult): SendAgentMessageResult => {
-      if (input.delivery_mode !== undefined) {
-        repos.events.record({
-          taskId: result.message.taskId,
-          channelId: result.message.channelId,
-          tool: 'update_work',
-          status: 'success',
-          detail: JSON.stringify({
-            message_id: result.message.messageId,
-            mode: input.delivery_mode,
-            sender_agent_id: result.message.senderAgentId,
-            recipient_agent_id: result.message.recipientAgentId,
-          }),
-        });
-      }
+      repos.events.record({
+        taskId: result.message.taskId,
+        channelId: result.message.channelId,
+        tool: 'update_work',
+        status: 'success',
+        detail: JSON.stringify({
+          message_id: result.message.messageId,
+          mode: effectiveDeliveryMode,
+          sender_agent_id: result.message.senderAgentId,
+          recipient_agent_id: result.message.recipientAgentId,
+        }),
+      });
       return result;
     };
-    if (input.delivery_mode === 'queue') {
+    if (effectiveDeliveryMode === 'queue') {
       return recordDeliveryMode(handleSendAgentMessage(repos, sendInput));
     }
     return handleSendAgentMessageWithDelivery(repos, sendInput, dispatcher).then(
@@ -1195,10 +1218,12 @@ export function registerWorkflowTools(
     {
       title: '更新进度或发消息',
       description:
-        '记录任务进度/决策（operation="record"），或向同一工作区的其他智能体发送实时消息/回复（operation="prompt"/"reply"）。' +
-        '发消息时默认采用 delivery_mode="steer"（实时插话立即送达，避免排队导致消息过时）；' +
-        '仅在明确不打断对方当前轮次、需等对方空闲后顺序接续处理时才传 delivery_mode="queue"；' +
-        '内容请统一使用中文；to_agent_id 优先传规范 agent_id，也支持按唯一活跃别名兜底解析。',
+        '三种 operation 模式：' +
+        '1) operation="record"：记录任务进展/决策/阻塞（需 task_id + kind + content，不发消息）；' +
+        '2) operation="prompt"：向同伴发消息/派活（需 to_agent_id + content + idempotency_key，传了 to_agent_id 且省略 operation 时自动按 prompt 处理）；' +
+        '3) operation="reply"：回复同伴消息（需 reply_to_message_id + content + idempotency_key，传了 reply_to_message_id 且省略 operation 时自动按 reply 处理）。' +
+        '发消息投递模式 delivery_mode 默认 "steer"（实时插话立即送达，避免排队导致消息过时）；仅在明确不打断对方当前轮次、需等空闲后顺序处理时才显式传 delivery_mode="queue"。' +
+        'to_agent_id 优先传规范 agent_id，也支持按唯一活跃别名解析。',
       inputSchema: updateWorkInputShape,
     },
     async (args, extra) => {
@@ -1210,9 +1235,17 @@ export function registerWorkflowTools(
       const withCallAdvisories = <T extends WorkflowToolResponse>(result: T): T =>
         withSessionAdvisories(result, callRepos, requestMeta);
       const telemetryWorkspaceRoot = workspace?.repoRoot;
+      const inferredOperation: 'record' | 'prompt' | 'reply' =
+        args.operation ??
+        (args.reply_to_message_id !== undefined
+          ? 'reply'
+          : args.to_agent_id !== undefined
+            ? 'prompt'
+            : 'record');
+      const effectiveDeliveryMode: 'steer' | 'queue' = args.delivery_mode ?? 'steer';
       const messageTaskId =
         args.task_id ??
-        (args.operation === 'reply' && args.reply_to_message_id !== undefined
+        (inferredOperation === 'reply' && args.reply_to_message_id !== undefined
           ? callRepos.agentMessages.get(args.reply_to_message_id)?.taskId
           : undefined);
       const messageTaskFlowId =
@@ -1258,7 +1291,7 @@ export function registerWorkflowTools(
             {
               event_type: 'message_delivery',
               task_flow_id: messageTaskFlowId,
-              message_kind: args.operation === 'reply' ? 'reply' : 'prompt',
+              message_kind: inferredOperation === 'reply' ? 'reply' : 'prompt',
               stage: 'send',
               result: result.delivery === 'delivered' ? 'delivered' : 'queued',
               delivery_mode: result.immediateMode,
@@ -1279,8 +1312,8 @@ export function registerWorkflowTools(
             {
               type: 'text',
               text: withWorkspaceText(
-                `${args.operation ?? 'prompt'} ${result.message.messageId} to ` +
-                  `${result.message.recipientAgentId}: ` +
+                `${inferredOperation === 'reply' ? 'reply' : 'prompt'} ${result.message.messageId} to ` +
+                  `${result.message.recipientAgentId} (mode=${effectiveDeliveryMode}): ` +
                   `${describeReceipt(toReceipt(result.message))}. ${result.outlook}`,
                 workspace,
               ),
@@ -1288,7 +1321,7 @@ export function registerWorkflowTools(
           ],
           structuredContent: {
             ...workspaceStructured(workspace),
-            operation: args.operation,
+            operation: inferredOperation === 'reply' ? 'reply' : 'prompt',
             message_id: result.message.messageId,
             status: result.message.status,
             sender_agent_id: result.message.senderAgentId,
@@ -1303,7 +1336,7 @@ export function registerWorkflowTools(
             receipt: toReceipt(result.message),
             idempotent_replay: result.idempotentReplay,
             delivery: result.delivery,
-            ...(args.delivery_mode === undefined ? {} : { delivery_mode: args.delivery_mode }),
+            delivery_mode: effectiveDeliveryMode,
             immediate_mode: result.immediateMode,
             outlook: result.outlook,
           },
@@ -1315,7 +1348,7 @@ export function registerWorkflowTools(
             {
               event_type: 'message_delivery',
               task_flow_id: messageTaskFlowId,
-              message_kind: args.operation === 'reply' ? 'reply' : 'prompt',
+              message_kind: inferredOperation === 'reply' ? 'reply' : 'prompt',
               stage: 'send',
               result: 'failed',
               delivery_mode: null,

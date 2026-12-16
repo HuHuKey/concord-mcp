@@ -12,6 +12,7 @@ import {
 import { CONCORD_SERVER_INSTRUCTIONS } from '../../src/install/instructions.js';
 import {
   drainInbox,
+  isAgentIdCompatibleWithProvider,
   registeredLine,
   registerPullEndpoint,
   watchInbox,
@@ -377,6 +378,54 @@ describe('pull-transport inbox', () => {
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(0);
     expect(repos.agentMessages.listEvents(first[0]?.messageId ?? '')).toHaveLength(2);
+  });
+
+  it('rejects cross-provider agent ids and overrides foreign local-ipc endpoints on pull registration', () => {
+    expect(isAgentIdCompatibleWithProvider('codex:abc123', 'codex')).toBe(true);
+    expect(isAgentIdCompatibleWithProvider('deepseek:ae249fe7', 'codex')).toBe(false);
+    expect(isAgentIdCompatibleWithProvider('deepseek:ae249fe7', 'deepseek')).toBe(true);
+    expect(isAgentIdCompatibleWithProvider('beta', 'codex')).toBe(true);
+
+    // Simulate a rogue codex local-ipc endpoint bound to a deepseek agent id.
+    repos.agents.upsert({ agentId: 'deepseek:ae249fe7', kind: 'deepseek' });
+    repos.agentEndpoints.upsert({
+      endpointId: 'ep-rogue',
+      agentId: 'deepseek:ae249fe7',
+      provider: 'codex',
+      transport: 'local-ipc',
+      capabilities: ['local-ipc', 'inject', 'steer', 'idle', 'pull'],
+      address: '/tmp/concord-relay/rogue.sock',
+      credentialHash: 'hash-rogue',
+      status: 'connected',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    // DeepSeek's pull registration must reclaim the endpoint instead of preserving foreign local-ipc.
+    registerPullEndpoint(repos, 'deepseek:ae249fe7', 'deepseek');
+    const repaired = repos.agentEndpoints.getByAgent('deepseek:ae249fe7');
+    expect(repaired?.provider).toBe('deepseek');
+    expect(repaired?.transport).toBe('pull');
+    expect(repaired?.address).toBe('pull:deepseek:ae249fe7');
+
+    // Same-provider local-ipc (codex on codex:worker) is still preserved.
+    repos.agents.upsert({ agentId: 'codex:worker', kind: 'codex' });
+    repos.agentEndpoints.upsert({
+      endpointId: 'ep-codex',
+      agentId: 'codex:worker',
+      provider: 'codex',
+      transport: 'local-ipc',
+      capabilities: ['local-ipc', 'inject', 'steer', 'idle', 'pull'],
+      address: '/tmp/concord-relay/codex.sock',
+      credentialHash: 'hash-codex',
+      status: 'connected',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    registerPullEndpoint(repos, 'codex:worker', 'codex');
+    const preserved = repos.agentEndpoints.getByAgent('codex:worker');
+    expect(preserved?.provider).toBe('codex');
+    expect(preserved?.transport).toBe('local-ipc');
+    expect(preserved?.address).toBe('/tmp/concord-relay/codex.sock');
   });
 });
 

@@ -296,7 +296,7 @@ export function heartbeatWakeReceiver(
 export function resolveWakeDeliveryMode(
   repoRoot: string,
   messageIds: readonly string[],
-  defaultMode: WakeDeliveryMode = 'queue',
+  defaultMode: WakeDeliveryMode = 'steer',
 ): WakeDeliveryMode {
   if (messageIds.length === 0) return defaultMode;
   const wanted = new Set(messageIds);
@@ -345,12 +345,12 @@ export function resolveWakeDeliveryMode(
   }
 }
 
-/** Backwards-compatible wrapper resolving DSH wake mode (defaults to `queue`). */
+/** Backwards-compatible wrapper resolving DSH wake mode (defaults to `steer`). */
 export function resolveDeepseekWakeMode(
   repoRoot: string,
   messageIds: readonly string[],
 ): WakeDeliveryMode {
-  return resolveWakeDeliveryMode(repoRoot, messageIds, 'queue');
+  return resolveWakeDeliveryMode(repoRoot, messageIds, 'steer');
 }
 
 export interface AsyncResumeResult {
@@ -977,7 +977,7 @@ export function buildResumeCommand(
     case 'deepseek':
       return {
         command: 'dsh-assign',
-        args: ['-s', sessionId, '-C', repoRoot, '--mode', options?.mode ?? 'queue', '--no-wait'],
+        args: ['-s', sessionId, '-C', repoRoot, '--mode', options?.mode ?? 'steer', '--no-wait'],
         stdin: prompt,
       };
   }

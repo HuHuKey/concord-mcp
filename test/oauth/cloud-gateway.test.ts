@@ -192,7 +192,7 @@ describe('OAuth 2.1 Cloud Gateway (read-only task progress + targeted agent stee
     const prmJson = recordSchema.parse(await prm.json());
     expect(prmJson['resource']).toBe(`${base}/mcp`);
     expect(prmJson['authorization_servers']).toEqual([base]);
-    expect(prmJson['scopes_supported']).toEqual(['progress:read', 'agent:steer']);
+    expect(prmJson['scopes_supported']).toEqual(['progress:read', 'agent:steer', 'workflow:write']);
 
     const asm = await fetch(`${base}/.well-known/oauth-authorization-server`);
     expect(asm.status).toBe(200);

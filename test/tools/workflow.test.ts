@@ -1183,4 +1183,74 @@ describe('one identity per session', () => {
       await close(harness);
     }
   });
+
+  it('auto-infers prompt/reply with default steer mode on update_work and rejects record+to_agent_id', async () => {
+    const harness = await connect(repos);
+    try {
+      await harness.client.callTool({
+        name: 'start_work',
+        arguments: {
+          task_id: 'MSG-1',
+          title: 'Message inference test',
+          kind: 'codex',
+          agent_id: 'codex:sender',
+        },
+      });
+      registerPullEndpoint(repos, 'antigravity:peer', 'antigravity');
+
+      // Omitting operation & delivery_mode with to_agent_id infers prompt + steer
+      const sent = await harness.client.callTool({
+        name: 'update_work',
+        arguments: {
+          agent_id: 'codex:sender',
+          to_agent_id: 'antigravity:peer',
+          content: '请帮我核对一下结果',
+          idempotency_key: 'infer-prompt-1',
+        },
+      });
+      expect(sent.isError).not.toBe(true);
+      const sentStructured = sent.structuredContent as Record<string, unknown>;
+      expect(sentStructured['operation']).toBe('prompt');
+      expect(sentStructured['delivery_mode']).toBe('steer');
+      const sentMessageId = String(sentStructured['message_id']);
+      const modeEvents = repos.events
+        .list()
+        .filter((ev) => ev.tool === 'update_work' && ev.detail?.includes(sentMessageId));
+      expect(modeEvents).toHaveLength(1);
+      expect(JSON.parse(modeEvents[0]!.detail ?? '{}')).toMatchObject({ mode: 'steer' });
+
+      // Omitting operation & delivery_mode with reply_to_message_id infers reply + steer
+      registerPullEndpoint(repos, 'codex:sender', 'codex');
+      const replied = await harness.client.callTool({
+        name: 'update_work',
+        arguments: {
+          agent_id: 'antigravity:peer',
+          reply_to_message_id: sentMessageId,
+          content: '已核对完成',
+          idempotency_key: 'infer-reply-1',
+        },
+      });
+      expect(replied.isError).not.toBe(true);
+      const replyStructured = replied.structuredContent as Record<string, unknown>;
+      expect(replyStructured['operation']).toBe('reply');
+      expect(replyStructured['delivery_mode']).toBe('steer');
+
+      // Explicit operation="record" with to_agent_id is rejected instead of silently dropping the message
+      const conflict = await harness.client.callTool({
+        name: 'update_work',
+        arguments: {
+          operation: 'record',
+          agent_id: 'codex:sender',
+          task_id: 'MSG-1',
+          kind: 'progress',
+          to_agent_id: 'antigravity:peer',
+          content: '这条不能静默吞掉收件人',
+        },
+      });
+      expect(conflict.isError).toBe(true);
+      expect(JSON.stringify(conflict.content)).toMatch(/to_agent_id.*prompt/u);
+    } finally {
+      await close(harness);
+    }
+  });
 });

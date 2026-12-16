@@ -83,8 +83,8 @@ const steerAgentInputShape = {
     .enum(['steer', 'queue'])
     .optional()
     .describe(
-      '投递模式（默认 steer）：steer 优先实时插话纠偏（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`）；' +
-        'queue 非打断排队等待当前轮次结束自动接收（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`）。',
+      '投递模式（默认 steer）：steer 优先实时插话立即送达（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`），推荐用于纠偏、状态同步与常规协作以避免消息过时；' +
+        '仅当明确不希望打断对方当前轮次、需等本轮结束后按顺序处理时才传 queue（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`）。',
     ),
   idempotency_key: z
     .string()
@@ -254,8 +254,8 @@ export function createScopedCloudMcpServer(
         title: '向指定智能体发送 Steer 指令',
         description:
           '向指定的本地智能体发送纠偏或派活指令（自动校验当前 OAuth 授权允许的目标智能体范围）。' +
-          '支持选择活动会话投递模式：mode="steer" 实时插话纠偏（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`）；' +
-          'mode="queue" 非打断排队（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`），目标休眠时自动拉起唤醒器投递。',
+          '默认采用 mode="steer" 实时插话立即送达（local-ipc、Codex app-server `turn/steer` 或 DSH `dsh-assign --mode steer`），避免排队导致消息过时；' +
+          '仅在明确不打断对方当前轮次、需等空闲后顺序处理时才传 mode="queue"（Codex `codex queue --thread --resume` 或 DSH `dsh-assign --mode queue`），目标休眠时自动拉起唤醒器投递。',
         inputSchema: steerAgentInputShape,
         annotations: {
           readOnlyHint: false,

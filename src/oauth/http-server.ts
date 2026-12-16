@@ -24,7 +24,7 @@ import { buildSingleTaskProgress, buildTaskProgressSnapshot } from '../tools/tas
 import {
   allowedAgentsField,
   clientIpKey,
-  CONSENT_SECURITY_HEADERS,
+  consentSecurityHeaders,
   constantTimeTokenMatch,
   extractBearerToken,
   nonEmpty,
@@ -394,7 +394,7 @@ export function createCloudGatewayHandler(
           clientScopes: client.scopes,
           agents,
         });
-        res.writeHead(200, CONSENT_SECURITY_HEADERS);
+        res.writeHead(200, consentSecurityHeaders());
         res.end(html);
         return;
       }
@@ -472,7 +472,7 @@ export function createCloudGatewayHandler(
             agents,
             errorMessage: 'Admin Token 无效，无法批准授权。',
           });
-          res.writeHead(403, CONSENT_SECURITY_HEADERS);
+          res.writeHead(403, consentSecurityHeaders());
           res.end(html);
           return;
         }

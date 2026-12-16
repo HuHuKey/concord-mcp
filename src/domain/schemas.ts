@@ -196,11 +196,17 @@ export const updateWorkInputShape = {
   operation: z
     .enum(['record', 'prompt', 'reply'], {
       error:
-        'update_work 的 operation 仅支持 "record" | "prompt" | "reply"（默认 record；prompt/reply 用于向同伴发消息或派活）。' +
-        '若要变更已有任务的归属（assign/accept/decline/release/reassign/offer/reopen），请改用 transfer_work 并传字段 `action`。',
+        'update_work 的 operation 仅支持 "record" | "prompt" | "reply"（record 记任务进展；prompt 给同伴发消息/派活；reply 回复消息；发消息默认 delivery_mode="steer"）。' +
+        '若要变更已有任务的归属（assign/accept/decline/release/reassign/offer/reopen/reject），请改用 transfer_work 并传字段 `action`。',
     })
     .optional()
-    .describe('Defaults to record; prompt and reply deliver live inter-agent messages'),
+    .describe(
+      '操作模式：' +
+        '"record" 记录任务进展/决策（需 task_id + kind + content，不发消息）；' +
+        '"prompt" 向同伴发消息/派活（需 to_agent_id + content + idempotency_key，默认 delivery_mode="steer"）；' +
+        '"reply" 回复同伴消息（需 reply_to_message_id + content + idempotency_key，默认 delivery_mode="steer"）。' +
+        '省略时：若传了 reply_to_message_id 自动走 reply，传了 to_agent_id 自动走 prompt，否则走 record。',
+    ),
   task_id: taskIdField.optional().describe('Required for record; optional context for prompts'),
   kind: z
     .enum([
@@ -248,9 +254,9 @@ export const updateWorkInputShape = {
     .enum(['steer', 'queue'])
     .optional()
     .describe(
-      'For prompt/reply: active-session delivery mode (defaults to "steer") — ' +
-        '"steer" (default) steers/delivers immediately into an active turn (local-ipc, Codex app-server turn/steer, or DSH dsh-assign --mode steer) to avoid stale queued updates; ' +
-        '"queue" queues without interrupting an in-flight turn (Codex codex queue --thread --resume or DSH dsh-assign --mode queue) — use only when you explicitly want the recipient to finish its current turn first.',
+      '仅 prompt/reply 生效，默认 "steer"：' +
+        '"steer"（默认）实时插话立即送达活动会话（local-ipc / Codex turn/steer / DSH --mode steer），避免排队导致消息过时；' +
+        '"queue" 非打断排队，等对方当前轮次结束后顺序接收（Codex queue --resume / DSH --mode queue），仅在明确不想打断对方时传入。',
     ),
   channel_id: channelIdField,
   workspace_id: workspaceIdField,

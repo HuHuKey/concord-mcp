@@ -368,7 +368,7 @@ describe('wake reliability fixes (Codex & DSH resume, conflict requeue, durable 
       expect(resolveDeepseekWakeMode(repo, ['m-steer'])).toBe('steer');
       expect(resolveDeepseekWakeMode(repo, ['m-queue'])).toBe('queue');
       expect(resolveDeepseekWakeMode(repo, ['m-queue', 'm-steer'])).toBe('steer');
-      expect(resolveDeepseekWakeMode(repo, ['m-other'])).toBe('queue');
+      expect(resolveDeepseekWakeMode(repo, ['m-other'])).toBe('steer');
 
       expect(markWakeMessagesRead(repo, 'deepseek:worker', ['m-steer'])).toBe(1);
       heartbeatWakeReceiver(repo, 'deepseek:worker', 45_000);

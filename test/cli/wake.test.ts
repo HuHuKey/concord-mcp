@@ -64,6 +64,13 @@ describe('concord wake & multi-harness adapters', () => {
     const dsh = buildResumeCommand('deepseek', 'sid-dsh', '/repo', '你好');
     expect(dsh).toEqual({
       command: 'dsh-assign',
+      args: ['-s', 'sid-dsh', '-C', '/repo', '--mode', 'steer', '--no-wait'],
+      stdin: '你好',
+    });
+
+    const dshQueue = buildResumeCommand('deepseek', 'sid-dsh', '/repo', '你好', { mode: 'queue' });
+    expect(dshQueue).toEqual({
+      command: 'dsh-assign',
       args: ['-s', 'sid-dsh', '-C', '/repo', '--mode', 'queue', '--no-wait'],
       stdin: '你好',
     });

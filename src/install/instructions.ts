@@ -9,7 +9,7 @@ export const CONCORD_SERVER_INSTRUCTIONS = `Concord 通过六个核心工作流�
 - 修改代码前先调用 start_work：注册当前智能体、认领或接收任务、声明改动范围并检查文件冲突。任务标题（title）、说明（summary/notes）统一用中文撰写。
 - 接到委派任务、认领任务或职责变化时，务必主动调用 set_alias（或在 start_work 中传入 alias），根据当前委派职责设置简短的中文别名（如“回测评审”“前端开发”“架构协调”）；别名可随时更新，底层调度 agent_id 保持不变。
 - 使用 inspect_work 查看工作区状态、任务详情、智能体收发件箱或消息线程，也可传 query 搜索历史消息、发现与交接记录。
-- 使用 update_work 记录中文进度/决策，或向同一工作区的其他智能体发送实时中文消息/回复（即使对方正忙也可送达）。
+- 使用 update_work：operation="record" 记录任务进度/决策（需 task_id+kind）；operation="prompt" 给同伴发消息/派活（需 to_agent_id+idempotency_key）；operation="reply" 回复消息（需 reply_to_message_id+idempotency_key）。传了 to_agent_id/reply_to_message_id 且省略 operation 时会自动按发消息处理；发消息默认 delivery_mode="steer" 实时插话送达，仅在不希望打断对方当前轮次时显式传 delivery_mode="queue"。
 - 使用 transfer_work 执行任务指派（assign）、接收（accept）、拒绝（decline）、释放（release）、改派（reassign）、附带证据的会话交接（offer，what_changed/next_steps/decisions 等统一使用中文）与重开（reopen）。
 - 多人协作同一任务时，使用 collaborate_work 执行类 GitHub PR 流程：加入协作（join）、提交变更提案 PR（propose）、推送修订（update_proposal）、评审（review：approve/request_changes/comment）、由任务负责人或 maintainer 合并（merge）或关闭提案（close_proposal）。
 - 结束阶段或提交评审前调用 finish_work，使用中文写清变更摘要（what_changed）、修改文件、测试记录、假设、决策、风险与后续步骤。

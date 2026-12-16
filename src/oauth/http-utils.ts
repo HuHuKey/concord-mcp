@@ -14,8 +14,17 @@ export const CONSENT_SECURITY_HEADERS: Record<string, string> = {
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
   'content-security-policy':
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
 };
+
+/**
+ * Build consent-page security headers. Omit `form-action` so multi-hop OAuth
+ * provider callbacks (e.g. Google/ChatGPT redirect chains) are never blocked
+ * by Chromium's redirect-chain enforcement after POST /oauth/authorize.
+ */
+export function consentSecurityHeaders(): Record<string, string> {
+  return { ...CONSENT_SECURITY_HEADERS };
+}
 
 export function constantTimeTokenMatch(candidate: string, expected: string): boolean {
   const a = Buffer.from(candidate, 'utf8');

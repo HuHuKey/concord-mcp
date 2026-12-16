@@ -33,6 +33,7 @@ import {
   launchCopilot,
 } from './copilot-adapter.js';
 import { launchGemini } from './gemini-adapter.js';
+import { isAgentIdCompatibleWithProvider } from './inbox.js';
 import { cloudAccess } from './cloud-inbox.js';
 import { reportMissingHarnessCli } from './missing-harness-cli.js';
 import { configureOpenHandsRequest } from '../../install/openhands-config.js';
@@ -343,6 +344,11 @@ export function registerAdaptersCommand(program: Command): void {
     .requiredOption('--agent <id>')
     .requiredOption('--thread <id>')
     .action(async (options) => {
+      if (!isAgentIdCompatibleWithProvider(options.agent, 'codex')) {
+        throw new Error(
+          `Refusing to host non-Codex agent "${options.agent}" on Codex thread ${options.thread}.`,
+        );
+      }
       if (!codexThreadHostable(process.env)) {
         throw new Error(
           'This Codex thread runs in another app (Conductor), whose own app-server owns it. ' +

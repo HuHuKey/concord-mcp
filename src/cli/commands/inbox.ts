@@ -68,6 +68,19 @@ export function heartbeatReceiver(repos: Repositories, agentId: string, interval
 }
 
 /**
+ * Whether `agentId` is compatible with a provider-specific transport or host.
+ * An agent id carrying an explicit `<kind>:` prefix from a different runtime
+ * (e.g. `deepseek:ae249fe7` under `codex`) must not be hosted or preserved
+ * across provider boundaries.
+ */
+export function isAgentIdCompatibleWithProvider(agentId: string, provider: string): boolean {
+  const colonIndex = agentId.indexOf(':');
+  if (colonIndex <= 0) return true;
+  const prefix = agentId.slice(0, colonIndex).trim().toLowerCase();
+  return prefix === provider.trim().toLowerCase();
+}
+
+/**
  * Advertise that `agentId` can receive messages by draining them from inside
  * its own session. Re-registering refreshes the lease, so a session that dies
  * stops looking promptable instead of silently swallowing messages.
@@ -84,7 +97,11 @@ export function registerPullEndpoint(
   // whether messaging works depends on which SessionStart hook fired first.
   ensureAgentRegistered(repos, { agentId, kind: provider }, process.cwd());
   const existing = repos.agentEndpoints.getByAgent(agentId);
-  const preservePush = existing?.transport === 'local-ipc' && existing.status === 'connected';
+  const preservePush =
+    existing?.transport === 'local-ipc' &&
+    existing.status === 'connected' &&
+    existing.provider === provider &&
+    isAgentIdCompatibleWithProvider(agentId, existing.provider);
   const preserveReceiver = effectiveEndpointCapabilities(existing, now).includes('idle');
   const capabilities =
     preservePush || preserveReceiver
@@ -508,6 +525,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
         if (
           options.provider === 'codex' &&
           threadId !== undefined &&
+          isAgentIdCompatibleWithProvider(agentId, 'codex') &&
           codexThreadHostable(process.env) &&
           !watching(access.runtime, agentId)
         ) {
@@ -555,6 +573,7 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
       if (
         options.provider === 'codex' &&
         threadId !== undefined &&
+        isAgentIdCompatibleWithProvider(agentId, 'codex') &&
         codexThreadHostable(process.env) &&
         !alreadyHosted
       ) {

@@ -481,15 +481,11 @@ async function runWakeWatch(options: {
         const remoteUrl =
           provider === 'codex' ? process.env['CONCORD_CODEX_APP_SERVER_URL']?.trim() : undefined;
         const effectiveMode: WakeDeliveryMode | undefined =
-          provider === 'codex'
+          provider === 'codex' || provider === 'deepseek'
             ? deliveryPreference === 'auto'
               ? resolveWakeDeliveryMode(repoRoot, claimedIds, 'steer')
               : deliveryPreference
-            : provider === 'deepseek'
-              ? deliveryPreference === 'auto'
-                ? resolveWakeDeliveryMode(repoRoot, claimedIds, 'queue')
-                : deliveryPreference
-              : undefined;
+            : undefined;
 
         const wakeStartedAt = Date.now();
         let shouldMarkRead = false;

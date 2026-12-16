@@ -905,7 +905,8 @@ describe('Codex split-brain identity & live app-server fallback', () => {
     expect(resolveWakeDeliveryMode(repo, ['m-work-queue', 'm-work-steer'], 'queue')).toBe('steer');
     expect(resolveWakeDeliveryMode(repo, ['m-unlisted'], 'steer')).toBe('steer');
     expect(resolveDeepseekWakeMode(repo, ['m-work-steer'])).toBe('steer');
-    expect(resolveDeepseekWakeMode(repo, ['m-unlisted'])).toBe('queue');
+    expect(resolveDeepseekWakeMode(repo, ['m-work-queue'])).toBe('queue');
+    expect(resolveDeepseekWakeMode(repo, ['m-unlisted'])).toBe('steer');
   });
 
   it('selects codex queue vs steer delivery paths, retries CODEX_HOME on sessionNotFound, and falls back cleanly', async () => {

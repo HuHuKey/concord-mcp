@@ -642,4 +642,51 @@ describe('OAuth Cloud Gateway reliability & scoping fixes', () => {
     );
     expect(badModeRes.status).toBe(400);
   });
+
+  it('omits CSP form-action on consent page so multi-hop cross-origin OAuth redirects succeed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'concord-oauth-csp-'));
+    const concordPath = join(dir, '.concord');
+    mkdirSync(concordPath, { recursive: true });
+    const repos = openRepositories(join(concordPath, 'concord.db'));
+    const gateway = await startCloudGateway({
+      repoRoot: dir,
+      concordPath,
+      repos,
+      host: '127.0.0.1',
+      port: 0,
+    });
+    cleanups.push(async () => {
+      await gateway.close();
+      repos.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const redirectUri = 'https://oauth-redirect.googleusercontent.com/r/custom-mcp-test';
+    const regRes = await fetch(`${gateway.issuer}/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Cloud Redirect Client',
+        redirect_uris: [redirectUri],
+        scope: 'progress:read',
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const client = z.object({ client_id: z.string() }).parse(await regRes.json());
+
+    const authUrl = new URL(`${gateway.issuer}/oauth/authorize`);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', client.client_id);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('scope', 'progress:read');
+    authUrl.searchParams.set('code_challenge', 'o9No_GvP2Gc1ZNU6H0dYVzH9Z5aSZMMLwB805j04CE4');
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('state', 'state-123');
+
+    const consentRes = await fetch(authUrl);
+    expect(consentRes.status).toBe(200);
+    const csp = consentRes.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('form-action');
+  });
 });
