@@ -4,6 +4,7 @@ import type { Command } from '@commander-js/extra-typings';
 import { z } from 'zod';
 
 import type { Repositories } from '../../db/index.js';
+import { bindSessionIdentity } from '../../db/session-identity.js';
 import { linkedMachine } from '../../cloud/target.js';
 import {
   agentIdForSession,
@@ -226,6 +227,11 @@ export function handleAntigravitySessionStart(
   };
   const agentId = identity.agentId;
   ensureAgentRegistered(repos, identity, workspace);
+  try {
+    bindSessionIdentity(repos.db, repos.project, 'antigravity', sessionId, agentId);
+  } catch {
+    // non-fatal: keep hook resilient if session was previously bound differently
+  }
   registerPullEndpoint(repos, agentId, 'antigravity');
 
   const others = buildRoster(repos.agents.list(), Date.now()).filter(
@@ -286,6 +292,11 @@ export function handleAntigravityPreInvocation(
   };
   const agentId = identity.agentId;
   ensureAgentRegistered(repos, identity, workspace);
+  try {
+    bindSessionIdentity(repos.db, repos.project, 'antigravity', sessionId, agentId);
+  } catch {
+    // non-fatal: keep hook resilient if session was previously bound differently
+  }
 
   const messages = observeThenDrain(repos, agentId, rawJson, sessionId);
   const watching = receiverActive(repos.agentEndpoints.getByAgent(agentId));
@@ -323,10 +334,19 @@ export function handleAntigravityStop(repos: Repositories, rawJson: string): { o
   if (messages.length === 0) {
     return { output: JSON.stringify({}) };
   }
+  const ruleRes = resolvePendingRuleInjection(repos.db, repos.project, {
+    sessionId,
+    agentId,
+    provider: 'antigravity',
+    trigger: 'watch_envelope',
+  });
+  const inboxBody = renderInboxBody(messages);
+  const combinedBody =
+    ruleRes.shouldInject && ruleRes.text !== '' ? `${ruleRes.text}\n\n${inboxBody}` : inboxBody;
   return {
     output: JSON.stringify({
       decision: 'continue',
-      reason: `New Concord message(s) arrived before this turn ended.\n\n${renderInboxBody(messages)}`,
+      reason: `New Concord message(s) arrived before this turn ended.\n\n${combinedBody}`,
     }),
   };
 }
