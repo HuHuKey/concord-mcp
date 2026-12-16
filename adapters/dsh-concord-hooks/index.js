@@ -505,6 +505,20 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // Per-agent persistent rule sync (zero output when already synced or unbound).
+    const rulePayload = JSON.stringify({ session_id: sessionId, cwd: cwd || repoRoot })
+    const ruleOut = await runCmd(
+      concordBin,
+      ['rule', 'inject', '--provider', 'deepseek', '--trigger', 'pre_prompt', '--format', 'plain'],
+      repoRoot,
+      rulePayload,
+      repoEnv,
+      logger,
+    )
+    if (ruleOut) {
+      injectedMessages.push(makeMessage(ruleOut))
+    }
+
     // Drain FIRST (with read-receipt evidence) so any pending messages enter this active step
     // before a freshly spawned wake watcher can race to claim them.
     const drainPayload = JSON.stringify({

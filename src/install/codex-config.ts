@@ -117,6 +117,10 @@ const HOOKS_END = '# <<< concord hooks <<<';
 
 /** Concord's Codex hooks: one per event, each with the exact command it runs. */
 const CONCORD_HOOKS = [
+  {
+    event: 'SessionStart',
+    command: 'concord rule inject --provider codex --trigger session_start --format hook-json',
+  },
   { event: 'UserPromptSubmit', command: 'concord wake hook-prompt-submit --provider codex' },
   {
     event: 'PostToolUse',

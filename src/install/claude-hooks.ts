@@ -9,6 +9,8 @@ const MATCHER = 'Edit|Write|MultiEdit';
 export const PRE_TOOL_USE_HOOK_COMMAND = 'concord hook pre-tool-use';
 /** The command Claude Code runs once on SessionStart to auto-register presence. */
 export const SESSION_START_HOOK_COMMAND = 'concord hook session-start';
+/** The command Claude Code runs on PreCompact to preserve role boundaries and task anchors. */
+export const PRE_COMPACT_HOOK_COMMAND = 'concord rule inject --trigger pre_compact --format hook-json';
 
 const settingsSchema = z
   .object({
@@ -16,6 +18,7 @@ const settingsSchema = z
       .object({
         PreToolUse: z.array(z.unknown()).optional(),
         SessionStart: z.array(z.unknown()).optional(),
+        PreCompact: z.array(z.unknown()).optional(),
       })
       .loose()
       .optional(),
@@ -48,10 +51,13 @@ export function upsertClaudeHooks(existing: string | undefined): string {
   const sessionStart = withHook(hooks.SessionStart ?? [], SESSION_START_HOOK_COMMAND, {
     hooks: [{ type: 'command', command: SESSION_START_HOOK_COMMAND }],
   });
+  const preCompact = withHook(hooks.PreCompact ?? [], PRE_COMPACT_HOOK_COMMAND, {
+    hooks: [{ type: 'command', command: PRE_COMPACT_HOOK_COMMAND }],
+  });
 
   const next = {
     ...settings,
-    hooks: { ...hooks, PreToolUse: preToolUse, SessionStart: sessionStart },
+    hooks: { ...hooks, PreToolUse: preToolUse, SessionStart: sessionStart, PreCompact: preCompact },
   };
   return `${JSON.stringify(next, null, 2)}\n`;
 }
