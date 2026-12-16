@@ -694,6 +694,7 @@ export function createCloudGatewayHandler(
           agents: snapshot.agents,
           allowed_steer_agents: principal.allowedAgents,
           can_steer: principal.scopes.includes('agent:steer'),
+          can_write_workflow: principal.scopes.includes('workflow:write'),
         });
         return;
       }

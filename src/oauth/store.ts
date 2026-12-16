@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { z } from 'zod';
 
 /** OAuth scopes supported by Concord's cloud-agent gateway. */
-export const OAUTH_SCOPES = ['progress:read', 'agent:steer'] as const;
+export const OAUTH_SCOPES = ['progress:read', 'agent:steer', 'workflow:write'] as const;
 export type OAuthScope = (typeof OAUTH_SCOPES)[number];
 
 const oauthScopeSchema = z.enum(OAUTH_SCOPES);
