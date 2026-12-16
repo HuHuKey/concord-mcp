@@ -21,6 +21,7 @@ const backgroundCommands = new Set([
   'ensure',
   'hook-drain',
   'hook-prompt-submit',
+  'inject',
 ]);
 /** Top-level commands a linked repository answers from Concord Cloud: not local, so not recorded. */
 const CLOUD_SERVED = new Set(['status', 'who', 'tasks', 'export']);
@@ -112,6 +113,8 @@ const COMMANDS: ReadonlyMap<string, () => Promise<RegisterCommand>> = new Map<
     },
   ],
   ['wake', async () => (await import('./commands/wake.js')).registerWakeCommand],
+  ['rule', async () => (await import('./commands/rule.js')).registerRuleCommand],
+  ['brief', async () => (await import('./commands/brief.js')).registerBriefCommand],
   ['cleanup', async () => (await import('./commands/cleanup.js')).registerCleanupCommand],
   ['compose', async () => (await import('./commands/compose.js')).registerComposeCommand],
   ['handoff', async () => (await import('./commands/handoff.js')).registerHandoffCommand],

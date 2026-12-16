@@ -11,6 +11,7 @@ import type {
   TaskRecord,
 } from '../db/index.js';
 import { bindSessionIdentity, sessionIdentity } from '../db/session-identity.js';
+import { resolvePendingRuleInjection } from '../domain/rule-injection.js';
 import type { AdapterNotice } from '../adapter-check.js';
 import type { AvailableUpdate } from '../update-notifier.js';
 import { claimAliasForAgent, formatAgentLabel, resolveTargetAgentId } from '../domain/alias.js';
@@ -1107,13 +1108,47 @@ export function registerWorkflowTools(
     };
   };
 
+  /** Prepend a compact `[Concord Rule Sync]` block when this agent's rule is unsynced. */
+  const withRuleSyncAdvisory = <T extends WorkflowToolResponse>(
+    result: T,
+    callRepos: Repositories,
+    meta: OpenCodeRequestIdentityMetadata | undefined,
+  ): T => {
+    const session = sessionForRequest(callRepos, meta);
+    const envAgentId = process.env['CONCORD_AGENT_ID']?.trim();
+    const structured = result.structuredContent;
+    const structuredAgentId =
+      typeof structured?.['agent_id'] === 'string' ? structured['agent_id'].trim() : undefined;
+    const agentId =
+      session?.agentId ??
+      (structuredAgentId !== undefined && structuredAgentId !== '' ? structuredAgentId : undefined) ??
+      (envAgentId !== undefined && envAgentId !== '' ? envAgentId : undefined);
+    if (agentId === undefined || agentId === '') return result;
+    const sessionId = dshSessionId ?? `mcp:${agentId}`;
+    const ruleRes = resolvePendingRuleInjection(callRepos.db, callRepos.project, {
+      sessionId,
+      agentId,
+      provider: session?.kind,
+      trigger: 'mcp_envelope',
+    });
+    if (!ruleRes.shouldInject || ruleRes.text === '') return result;
+    return {
+      ...result,
+      content: [{ type: 'text', text: ruleRes.text }, ...result.content],
+    };
+  };
+
   const withSessionAdvisories = <T extends WorkflowToolResponse>(
     result: T,
     callRepos: Repositories = repos,
     meta?: OpenCodeRequestIdentityMetadata,
   ): T =>
-    withAdapterAdvisory(
-      withUpdateAdvisory(withDriftAdvisory(withReceiverAdvisory(result, callRepos, meta))),
+    withRuleSyncAdvisory(
+      withAdapterAdvisory(
+        withUpdateAdvisory(withDriftAdvisory(withReceiverAdvisory(result, callRepos, meta))),
+      ),
+      callRepos,
+      meta,
     );
 
   const withActor = <T extends { agent_id?: string | undefined }>(

@@ -23,6 +23,10 @@ def _concord_bin(name: str) -> str:
     return shutil.which(name) or name
 
 
+def _session_start_rule_cmd(provider: str) -> str:
+    return f"{_concord_bin('concord')} rule inject --provider {provider} --trigger session_start --format hook-json"
+
+
 def _prompt_submit_cmd(provider: str) -> str:
     return f"{_concord_bin('concord')} wake hook-prompt-submit --provider {provider}"
 
@@ -40,25 +44,13 @@ def _upsert_claude_style_hooks(settings_path: Path, provider: str) -> None:
 
     hooks = data.setdefault("hooks", {})
     desired = {
+        "SessionStart": _session_start_rule_cmd(provider),
         "UserPromptSubmit": _prompt_submit_cmd(provider),
         "PostToolUse": _drain_cmd(provider, "post-tool-use"),
         "Stop": _drain_cmd(provider, "stop"),
     }
 
     marker = f"--provider {provider}"
-    # Remove any legacy SessionStart Concord hook entries so sessions stay opt-in.
-    if isinstance(hooks.get("SessionStart"), list):
-        cleaned = [
-            item
-            for item in hooks["SessionStart"]
-            if ("concord inbox" not in json.dumps(item) and "concord_wake.py" not in json.dumps(item))
-            or marker not in json.dumps(item)
-        ]
-        if cleaned:
-            hooks["SessionStart"] = cleaned
-        else:
-            hooks.pop("SessionStart", None)
-
     for event, cmd in desired.items():
         entries = hooks.get(event)
         if not isinstance(entries, list):
@@ -66,7 +58,12 @@ def _upsert_claude_style_hooks(settings_path: Path, provider: str) -> None:
         filtered = [
             item
             for item in entries
-            if ("concord inbox" not in json.dumps(item) and "concord_wake.py" not in json.dumps(item))
+            if (
+                "concord inbox" not in json.dumps(item)
+                and "concord_wake.py" not in json.dumps(item)
+                and "concord wake " not in json.dumps(item)
+                and "concord rule inject" not in json.dumps(item)
+            )
             or marker not in json.dumps(item)
         ]
         filtered.append({"hooks": [{"type": "command", "command": cmd}]})

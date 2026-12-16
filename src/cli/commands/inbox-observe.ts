@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Repositories } from '../../db/index.js';
 import { hookSessionId } from '../../domain/identity.js';
 import { idsInPrompt, scanTranscript, sessionKey } from '../../domain/receipts.js';
+import { commitRulePushReadReceipt } from '../../domain/rule-injection.js';
 import { recordClientBinding } from '../session-binding.js';
 
 /**
@@ -242,6 +243,15 @@ export function observeHookEvent(
   if (hook === undefined || isSubagentHook(hook)) return { read: [], requeued: [] };
   const session = hookSession(rawJson);
   const read = observeRead(repos, agentId, session, hook, scan);
+  if (read.length > 0) {
+    const rawSessionId = hookSessionId(rawJson) ?? `agent:${agentId}`;
+    for (const messageId of read) {
+      const msg = repos.agentMessages.get(messageId);
+      if (msg !== undefined) {
+        commitRulePushReadReceipt(repos.db, repos.project, rawSessionId, agentId, msg.content);
+      }
+    }
+  }
   let requeued: string[] = [];
 
   switch (eventName(hook)) {

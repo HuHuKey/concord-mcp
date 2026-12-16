@@ -16,6 +16,7 @@ import {
   antigravityMonitorNudge,
 } from '../../domain/antigravity-monitor.js';
 import { receiverActive } from '../../domain/delivery.js';
+import { resolvePendingRuleInjection } from '../../domain/rule-injection.js';
 import { renderInboxBody, type DeliverableMessage } from '../../domain/pull-inbox.js';
 import { sessionKey } from '../../domain/receipts.js';
 import { buildRoster } from '../../domain/presence.js';
@@ -118,6 +119,8 @@ const sessionStartPayloadSchema = z
   .object({
     session_id: z.string().optional(),
     cwd: z.string().optional(),
+    transcript_path: z.string().nullable().optional(),
+    transcriptPath: z.string().nullable().optional(),
   })
   .loose();
 
@@ -167,7 +170,20 @@ export function handleSessionStart(
   const others = buildRoster(repos.agents.list(), Date.now()).filter(
     (entry) => entry.agentId !== agentId,
   );
-  return { agentId, message: sessionStartMessage(agentId, others) };
+  const baseMessage = sessionStartMessage(agentId, others);
+  const ruleRes = resolvePendingRuleInjection(repos.db, repos.project, {
+    sessionId:
+      payload.session_id !== undefined && payload.session_id.trim() !== ''
+        ? payload.session_id.trim()
+        : `agent:${agentId}`,
+    agentId,
+    provider: identity.kind,
+    trigger: 'session_start',
+    transcriptPath: payload.transcript_path ?? payload.transcriptPath ?? undefined,
+  });
+  const message =
+    ruleRes.shouldInject && ruleRes.text !== '' ? `${baseMessage}\n\n${ruleRes.text}` : baseMessage;
+  return { agentId, message };
 }
 
 const antigravityPayloadSchema = z
@@ -215,7 +231,15 @@ export function handleAntigravitySessionStart(
   const others = buildRoster(repos.agents.list(), Date.now()).filter(
     (entry) => entry.agentId !== agentId,
   );
-  const msg = antigravitySessionStartMessage(agentId, others);
+  const baseMsg = antigravitySessionStartMessage(agentId, others);
+  const ruleRes = resolvePendingRuleInjection(repos.db, repos.project, {
+    sessionId,
+    agentId,
+    provider: 'antigravity',
+    trigger: 'session_start',
+  });
+  const msg =
+    ruleRes.shouldInject && ruleRes.text !== '' ? `${baseMsg}\n\n${ruleRes.text}` : baseMsg;
   return {
     agentId,
     output: JSON.stringify({
@@ -265,12 +289,22 @@ export function handleAntigravityPreInvocation(
 
   const messages = observeThenDrain(repos, agentId, rawJson, sessionId);
   const watching = receiverActive(repos.agentEndpoints.getByAgent(agentId));
+  const steps: unknown[] = antigravityInjectSteps(
+    messages,
+    antigravityMonitorNudge(rawJson, agentId, watching),
+  );
+  const ruleRes = resolvePendingRuleInjection(repos.db, repos.project, {
+    sessionId,
+    agentId,
+    provider: 'antigravity',
+    trigger: 'pre_prompt',
+  });
+  if (ruleRes.shouldInject && ruleRes.text !== '') {
+    steps.unshift({ systemMessage: ruleRes.text });
+  }
   return {
     output: JSON.stringify({
-      injectSteps: antigravityInjectSteps(
-        messages,
-        antigravityMonitorNudge(rawJson, agentId, watching),
-      ),
+      injectSteps: steps,
     }),
   };
 }
