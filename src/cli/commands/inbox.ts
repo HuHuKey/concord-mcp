@@ -2,11 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 import type { Command } from '@commander-js/extra-typings';
+import { z } from 'zod';
 
 import { resolveRepoRoot, workspaceIdForRoot } from '../../config/paths.js';
 import { CONCORD_GLOBAL_INSTRUCTIONS } from '../../install/instructions.js';
 import type { ClaimOptions, Repositories } from '../../db/index.js';
 import { sessionIdentity } from '../../db/session-identity.js';
+import { resolvePendingRuleInjection } from '../../domain/rule-injection.js';
 import { isSqliteBusy } from '../../db/sqlite-errors.js';
 import {
   capabilityFor,
@@ -422,26 +424,73 @@ const DRAIN_FORMATS: readonly string[] = [
   'pre-tool-use',
 ];
 
-/** Writes drained messages in a hook's or a monitor's format. */
-function writeMessages(format: string, messages: readonly DeliverableMessage[]): void {
+/** Prepend a compact `[Concord Rule Sync]` block onto a rendered JSON hook payload. */
+const hookJsonEnvelopeSchema = z
+  .object({
+    hookSpecificOutput: z
+      .object({
+        additionalContext: z.string().optional(),
+        permissionDecisionReason: z.string().optional(),
+      })
+      .loose()
+      .optional(),
+    reason: z.string().optional(),
+  })
+  .loose();
+
+function prependRuleSyncToHookJson(rawJson: string, ruleSync: string): string {
+  try {
+    const parsed = hookJsonEnvelopeSchema.safeParse(JSON.parse(rawJson));
+    if (!parsed.success) return rawJson;
+    const obj = parsed.data;
+    if (obj.hookSpecificOutput?.additionalContext !== undefined) {
+      obj.hookSpecificOutput.additionalContext = `${ruleSync}\n\n${obj.hookSpecificOutput.additionalContext}`;
+      return JSON.stringify(obj);
+    }
+    if (obj.hookSpecificOutput?.permissionDecisionReason !== undefined) {
+      obj.hookSpecificOutput.permissionDecisionReason = `${ruleSync}\n\n${obj.hookSpecificOutput.permissionDecisionReason}`;
+      return JSON.stringify(obj);
+    }
+    if (obj.reason !== undefined) {
+      obj.reason = `${ruleSync}\n\n${obj.reason}`;
+      return JSON.stringify(obj);
+    }
+  } catch {
+    // Fall back to unmodified payload if parsing fails.
+  }
+  return rawJson;
+}
+
+/** Writes drained messages in a hook's or a monitor's format, optionally prepending a rule sync block. */
+export function writeMessages(
+  format: string,
+  messages: readonly DeliverableMessage[],
+  ruleSync?: string,
+): void {
   if (format === 'json') {
     process.stdout.write(`${JSON.stringify(messages)}\n`);
     return;
   }
   if (format === 'monitor') {
+    if (ruleSync !== undefined && ruleSync !== '') {
+      process.stdout.write(`${ruleSync.replace(/\s+/gu, ' ').trim()}\n`);
+    }
     for (const line of renderMonitorLines(messages)) process.stdout.write(`${line}\n`);
     return;
   }
   if (format === 'gemini-after-tool') {
-    process.stdout.write(renderGeminiAfterTool(messages));
+    const raw = renderGeminiAfterTool(messages);
+    process.stdout.write(ruleSync ? prependRuleSyncToHookJson(raw, ruleSync) : raw);
     return;
   }
   if (format === 'gemini-after-agent') {
-    process.stdout.write(renderGeminiAfterAgent(messages));
+    const raw = renderGeminiAfterAgent(messages);
+    process.stdout.write(ruleSync ? prependRuleSyncToHookJson(raw, ruleSync) : raw);
     return;
   }
   if (format === 'post-tool-use' || format === 'stop' || format === 'pre-tool-use') {
-    process.stdout.write(renderHookPayload(format, messages));
+    const raw = renderHookPayload(format, messages);
+    process.stdout.write(ruleSync ? prependRuleSyncToHookJson(raw, ruleSync) : raw);
     return;
   }
   throw new Error(`Unknown --format: ${format}`);
@@ -733,7 +782,19 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
         return;
       }
       recordDeliveredMessages(telemetry, messages);
-      writeMessages(options.format, messages);
+      const drainSessionId =
+        (hookPayload === undefined ? undefined : hookSessionId(hookPayload)) ?? `agent:${agentId}`;
+      const drainRule = resolvePendingRuleInjection(context.repos.db, context.repos.project, {
+        sessionId: drainSessionId,
+        agentId,
+        provider: options.provider,
+        trigger: 'watch_envelope',
+      });
+      writeMessages(
+        options.format,
+        messages,
+        drainRule.shouldInject && drainRule.text !== '' ? drainRule.text : undefined,
+      );
     });
 
   inbox
@@ -863,6 +924,8 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
       if (!Number.isFinite(parsedInterval) || parsedInterval < 250) {
         throw new Error('--interval must be at least 250 milliseconds.');
       }
+      const watchSessionId =
+        (hookPayload === undefined ? undefined : hookSessionId(hookPayload)) ?? `agent:${agentId}`;
       await watchInbox(
         context.repos,
         agentId,
@@ -871,7 +934,17 @@ export function registerInboxCommand(program: Command, telemetry?: TelemetryReco
         options.once === true,
         (messages) => {
           recordDeliveredMessages(telemetry, messages);
-          writeMessages(format, messages);
+          const watchRule = resolvePendingRuleInjection(context.repos.db, context.repos.project, {
+            sessionId: watchSessionId,
+            agentId,
+            provider: options.provider,
+            trigger: 'watch_envelope',
+          });
+          writeMessages(
+            format,
+            messages,
+            watchRule.shouldInject && watchRule.text !== '' ? watchRule.text : undefined,
+          );
         },
       );
     });
