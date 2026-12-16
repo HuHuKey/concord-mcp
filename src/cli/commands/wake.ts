@@ -7,6 +7,7 @@ import type { Command } from '@commander-js/extra-typings';
 import { z } from 'zod';
 
 import { openRepositories } from '../../db/index.js';
+import { runRuleInject } from './rule.js';
 import { resolveStore } from '../../workspaces/store.js';
 import { isSubagentHook, observeHookEvent, parseObservedHook } from './inbox-observe.js';
 import {
@@ -750,18 +751,19 @@ function runHookPromptSubmit(provider: WakeProvider): void {
   writeFileSync(markerPath, `${agentId}\n`, 'utf8');
   spawnDetachedWatcher(repoRoot, provider, sessionId, agentId, cwd);
 
+  const contextParts: string[] = [];
   if (shouldEmitJoinAdditionalContext(wantsJoin, optedIn, previousIdentity, agentId)) {
-    process.stdout.write(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'UserPromptSubmit',
-          additionalContext:
-            `当前会话已加入 Concord（agent_id=${agentId}，已开启空闲自动唤醒）。` +
-            '请统一使用中文进行任务设定、进度汇报与会话交接；明确委派职责后请立即调用 set_alias 设置简短中文职责别名（调度 agent_id 保持不变）。' +
-            '若需停止监听，用户发送“退出 concord”即可。',
-        },
-      }),
+    contextParts.push(
+      `当前会话已加入 Concord（agent_id=${agentId}，已开启空闲自动唤醒）。` +
+        '请统一使用中文进行任务设定、进度汇报与会话交接；明确委派职责后请立即调用 set_alias 设置简短中文职责别名（调度 agent_id 保持不变）。' +
+        '若需停止监听，用户发送“退出 concord”即可。',
     );
+  }
+
+  const ruleText = runRuleInject({ session: sessionId, agent: agentId, provider, trigger: 'pre_prompt', format: 'plain', cwd: repoRoot, rawStdin: raw }).trim();
+  if (ruleText !== '') contextParts.push(ruleText);
+  if (contextParts.length > 0) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: contextParts.join('\n\n') } }));
   }
 }
 
