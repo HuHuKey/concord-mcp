@@ -927,12 +927,19 @@ export function buildWakeChildEnv(options: {
   return env;
 }
 
-export function buildWakePrompt(inboxOutput: string): string {
+export function buildWakePrompt(
+  inboxOutput: string,
+  options?: { compact?: boolean | undefined },
+): string {
+  const body = inboxOutput.trim();
+  if (options?.compact === true) {
+    return body;
+  }
   return (
     '你收到来自同一工作区其他智能体的 Concord 实时消息。\n' +
     '请仔细阅读，仅在你被委派的职责范围内处理，并统一使用中文通过 Concord `update_work` 回复' +
     '（若职责明确且尚未设置别名，请先调用 `set_alias` 按委派职责设置简短中文别名）：\n\n' +
-    inboxOutput.trim()
+    body
   );
 }
 

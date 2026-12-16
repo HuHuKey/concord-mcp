@@ -9,6 +9,7 @@ import {
   upsertSessionRuleInjection,
   type EffectiveRule,
 } from '../db/rules.js';
+import { sessionBindingForAgent } from '../db/session-identity.js';
 
 export type RuleInjectionTrigger =
   | 'session_start'
@@ -186,8 +187,15 @@ export function resolvePendingRuleInjection(
     };
   }
 
+  const rawSessionId = input.sessionId.trim();
+  const isSyntheticSession = rawSessionId.startsWith('mcp:') || rawSessionId.startsWith('agent:');
+  const resolvedSessionId = isSyntheticSession
+    ? (sessionBindingForAgent(db, project, agentId, input.provider)?.sessionId ??
+      `agent:${agentId}`)
+    : rawSessionId;
+
   const effective = computeEffectiveRule(db, project, agentId);
-  const prev = getSessionRuleInjection(db, project, input.sessionId, agentId);
+  const prev = getSessionRuleInjection(db, project, resolvedSessionId, agentId);
   const transcriptBytes = readTranscriptBytes(input.transcriptPath);
   const silentCompactDetected =
     transcriptBytes !== null &&
@@ -199,7 +207,7 @@ export function resolvePendingRuleInjection(
   if (prev !== undefined && prev.lastInjectedSha256 !== '' && effective.effectiveSha256 === '') {
     if (commit) {
       upsertSessionRuleInjection(db, project, {
-        sessionId: input.sessionId,
+        sessionId: resolvedSessionId,
         agentId,
         lastInjectedSha256: '',
         lastTrigger: input.trigger,
@@ -237,7 +245,7 @@ export function resolvePendingRuleInjection(
   if (input.trigger === 'session_start') {
     if (commit) {
       upsertSessionRuleInjection(db, project, {
-        sessionId: input.sessionId,
+        sessionId: resolvedSessionId,
         agentId,
         lastInjectedSha256: effective.effectiveSha256,
         lastTrigger: input.trigger,
@@ -260,7 +268,7 @@ export function resolvePendingRuleInjection(
   if (silentCompactDetected) {
     if (commit) {
       upsertSessionRuleInjection(db, project, {
-        sessionId: input.sessionId,
+        sessionId: resolvedSessionId,
         agentId,
         lastInjectedSha256: effective.effectiveSha256,
         lastTrigger: `${input.trigger}:silent_compact`,
@@ -283,7 +291,7 @@ export function resolvePendingRuleInjection(
   if (prev?.lastInjectedSha256 !== effective.effectiveSha256) {
     if (commit) {
       upsertSessionRuleInjection(db, project, {
-        sessionId: input.sessionId,
+        sessionId: resolvedSessionId,
         agentId,
         lastInjectedSha256: effective.effectiveSha256,
         lastTrigger: input.trigger,
@@ -312,7 +320,7 @@ export function resolvePendingRuleInjection(
     if (nextTurns >= turnThreshold || elapsedMs >= ttlMs) {
       if (commit) {
         upsertSessionRuleInjection(db, project, {
-          sessionId: input.sessionId,
+          sessionId: resolvedSessionId,
           agentId,
           lastInjectedSha256: effective.effectiveSha256,
           lastTrigger: `${input.trigger}:ttl_fallback`,
@@ -334,7 +342,7 @@ export function resolvePendingRuleInjection(
 
   // 7. Already synced: zero output, increment turn counter.
   if (commit) {
-    recordSessionTurnWithoutInject(db, project, input.sessionId, agentId, transcriptBytes);
+    recordSessionTurnWithoutInject(db, project, resolvedSessionId, agentId, transcriptBytes);
   }
   return {
     shouldInject: false,

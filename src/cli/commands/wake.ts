@@ -419,6 +419,7 @@ async function runWakeWatch(options: {
   const { command, prefix } = concordBinArgs();
   let lastActivityAt = Date.now();
   let consecutiveRecoverableFailures = 0;
+  let wakeTurnCount = 0;
 
   const isStopping = (): boolean => watchState.stopping;
   try {
@@ -470,7 +471,8 @@ async function runWakeWatch(options: {
       const output = watchResult.stdout.trim();
       if (watchResult.status === 0 && output.length > 0) {
         lastActivityAt = Date.now();
-        const prompt = buildWakePrompt(output);
+        const prompt = buildWakePrompt(output, { compact: wakeTurnCount > 0 });
+        wakeTurnCount += 1;
         const claimedIds = extractAllMonitorMessageIds(output);
         const latestMeta = readWakeMeta(repoRoot, provider, session);
         const sessionCwd =
