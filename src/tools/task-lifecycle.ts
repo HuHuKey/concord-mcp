@@ -1,5 +1,6 @@
 import type {
   AgentRecord,
+  CollaboratorRole,
   OwnershipEventRecord,
   Repositories,
   TaskRecord,
@@ -97,6 +98,38 @@ function leaseDeadline(leaseSeconds: number | undefined, now: number): string | 
   return leaseSeconds === undefined ? null : new Date(now + leaseSeconds * 1000).toISOString();
 }
 
+/**
+ * Preserve the previous task owner in `task_collaborators` whenever task ownership
+ * moves to another agent (via assignment accept, handoff accept, review transfer,
+ * review reject, or reopen), so multi-agent participation stays visible on the card
+ * and previous participants retain collaborator access.
+ */
+export function preservePreviousOwnerAsCollaborator(
+  repos: Repositories,
+  task: TaskRecord,
+  newOwnerAgentId: string | null,
+  defaultRole: CollaboratorRole = 'contributor',
+): void {
+  const previousOwner = task.agentId;
+  if (previousOwner === null || newOwnerAgentId === null || previousOwner === newOwnerAgentId) {
+    return;
+  }
+  const existingCollab = repos.collaborations.getCollaborator(task.taskId, previousOwner);
+  const role: CollaboratorRole =
+    existingCollab?.role === 'maintainer'
+      ? 'maintainer'
+      : defaultRole === 'reviewer'
+        ? 'reviewer'
+        : (existingCollab?.role ?? defaultRole);
+  repos.collaborations.upsertCollaborator({
+    taskId: task.taskId,
+    agentId: previousOwner,
+    role,
+    branch: existingCollab?.branch ?? task.branch,
+    worktree: existingCollab?.worktree ?? task.worktree,
+  });
+}
+
 function executeTransition(repos: Repositories, request: TransitionRequest): TaskLifecycleResult {
   const updated = repos.tasks.transition({
     taskId: request.task.taskId,
@@ -112,6 +145,12 @@ function executeTransition(repos: Repositories, request: TransitionRequest): Tas
       `Task ${request.task.taskId} version conflict: expected ${String(request.task.version)}, current ${String(current?.version ?? 'missing')}.`,
     );
   }
+  preservePreviousOwnerAsCollaborator(
+    repos,
+    request.task,
+    updated.agentId,
+    request.transition === 'review_reject' ? 'reviewer' : 'contributor',
+  );
   const displacedHandoff =
     request.status === 'handoff_offered'
       ? undefined
