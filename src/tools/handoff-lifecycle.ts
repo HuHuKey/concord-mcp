@@ -10,6 +10,7 @@ import type {
   DeclineHandoffInput,
   OfferHandoffInput,
 } from '../domain/operations.js';
+import { preservePreviousOwnerAsCollaborator } from './task-lifecycle.js';
 
 export interface HandoffLifecycleResult {
   task: TaskRecord;
@@ -165,6 +166,9 @@ function resolveHandoff(
     });
     if (updated === undefined) {
       throw new Error(`Task ${task.taskId} changed while handoff ${String(handoff.id)} resolved.`);
+    }
+    if (transition === 'accept_handoff') {
+      preservePreviousOwnerAsCollaborator(repos, task, updated.agentId, 'contributor');
     }
     const resolved = repos.handoffs.resolve(handoff.id, deliveryStatus, reason);
     if (resolved === undefined) {

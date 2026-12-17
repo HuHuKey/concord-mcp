@@ -1,5 +1,6 @@
 import type { ProvenanceEntry, Repositories, ReviewRecord } from '../db/index.js';
 import type { ReviewReadyInput } from '../domain/operations.js';
+import { preservePreviousOwnerAsCollaborator } from './task-lifecycle.js';
 
 export interface ReviewReadyResult {
   review: ReviewRecord;
@@ -51,6 +52,7 @@ export function handleReviewReady(repos: Repositories, input: ReviewReadyInput):
     if (updated === undefined) {
       throw new Error(`Task ${input.task_id} changed while review evidence was recorded.`);
     }
+    preservePreviousOwnerAsCollaborator(repos, existing, updated.agentId, 'contributor');
     if (input.reviewer_agent_id !== undefined && input.expected_version !== undefined) {
       repos.ownershipEvents.record({
         taskId: input.task_id,
